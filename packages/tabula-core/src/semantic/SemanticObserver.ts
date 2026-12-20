@@ -1178,7 +1178,7 @@ export class SemanticObserver implements Initializable {
       // 3. Encode + evolve the hologram.
       const amplitudes = this.memoryPatternAmplitudes(state);
       this.hologram.encode(this.field.primes, amplitudes, state.phases);
-      this.hologram.evolve(step);
+      this.hologram.evolveWithoutEntropy(step);
       // 4. Fail-closed safety gate on the real metrics.
       const safety = this.safety.checkMetrics({
         coherence: metrics.coherence,

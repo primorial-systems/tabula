@@ -120,6 +120,7 @@ export function RelationsMixin<TBase extends Constructor<TeacherAgentCore & Cros
       this.unsplitRelationsCache = null;
       this.senseAssignmentCache = null;
       this.exampleIndex = null;
+      this.relationsMutationEpoch += 1;
     }
 
     /**

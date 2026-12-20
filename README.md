@@ -14,7 +14,8 @@ Unlike frozen-weight LLMs and RAG prompt wrappers that conflate fluent guesswork
 - **Continual Real-Time Learning Under One Forgetting Law:** Traces, transition weights, behavioral drive weights, and induced rules evolve continuously under FSRS retrievability scheduling, while teacher-to-student handover ($\lambda$) emerges automatically from Wilson lower-bound agreement mass.
 - **One-Shot Conversational Learning & World-Feedback Grading (`6/6` Person-Test Shapes):** Ingests declaratives directly in dialogue with automatic vocabulary growth, questions contradicting `is-a` or denied claims instead of silently overwriting, extrapolates shared-edge analogies strictly as labeled confirmation guesses (`meter: 'guessed'`), and grades prior provenance from natural-language confirmations/corrections.
 - **Generator + Refuter Science & Positional Rational Arithmetic:** Speaks live Popperian conjectures (`mode: 'conjecture'`) wired strictly to its own induced conversion rules (`liveScienceScales`), `measured-in` graph edges (`liveScienceQuantities`), and ingested magnitude bounds (`liveScienceMagnitudeBounds`)—paired with positional digit long division (`dig.div` / `dig.mod`) and digit-backed exact rationals (`rat.dq`) so multi-dollar decimals and physical laws derive in hundreds of rewrite steps without floating-point drift.
-- **`SurfaceOS` Spectral, Algebraic & Thermodynamic Primitives (Null-Model Gated):** Integrates `PrimorialRingSSM` (`[2,3,5,7,11,13]` coprime delay rings, `30,030`-turn CRT episodic lag recovery at `0.0`-turn error vs. 41-bank EMA), `DivisorHasseLattice` (`BigInt` prime-LCM taxonomic codes with `O(1)` divisibility entailment, `0.000` sibling bleed, and multi-hop GCD-LCA analogy ranking), Kirchhoff/Kron effective-resistance (`R_eff`) closure entropy + `+18.24 dB` `Chiral108GraphLayer` directed propagation, and `DarkTrap` quadratic-zero absorbing-state drive temperature ($T_{\mathrm{dark}}(0) = 0$).
+- **`SurfaceOS` Spectral, Algebraic & Thermodynamic Primitives (Null-Model Gated):** Integrates `PrimorialRingSSM` (coprime CRT delay rings + Murmur3 `fmix32` avalanche hashing achieving `100.0%` exact `1,000`-turn episodic lag recall at `0.0%` unseen FP), `DivisorHasseLattice` (`BigInt` prime-LCM taxonomic codes with `O(1)` divisibility entailment, `0.000` sibling bleed, and exception-safe Hasse-LCA MDL subsumption compaction), Kirchhoff/Kron `R_eff` surgical multi-hop blame (`100%` fault isolation, `17.3×` lower collateral loss) + active `ΔH_Kirchhoff` curiosity + `+18.24 dB` `Chiral108GraphLayer` isolation, $\mathbb{Z}_2$ plaquette-holonomy contradiction detection + Lean-verified anti-mobbing second-order counterfactual belief revision, and `DarkTrap` quadratic-zero absorbing-state drive temperature ($T_{\mathrm{dark}}(0) = 0$).
+- **Sub-2 ms 50k-Trace SoA Recall, Binary SQLite Compaction & MCP Epistemic Serving:** Unboxed `8×32`-bit register bitmask + SoA `CompactMemoryBank` (`1.61 ms` recall at `50,000` traces, `98.4×` speedup), vectorized `PrimeOscillatorField` (`0.018 ms`/tick, `34.1×` speedup), `TAB2 q8` binary SQLite persistence (`25.02 MB` at `50k` traces, `2.03 ms` p50 dirty-row upserts), two-tier Chaperone grading (`8.08×` throughput with automatic `checkGrader` fallback), and `@primorial/tabula-mcp` (`0.217 ms` p95 JSON-RPC 2.0 MCP serving across 6 soundness-audited tools).
 
 Architecture, empirical benchmarks, and negative/null-model ablations:
 - Academic LaTeX preprint: [`docs/papers/Tabula_Epistemic_Learning_Preprint.tex`](./docs/papers/Tabula_Epistemic_Learning_Preprint.tex) ([PDF on primorialsystems.com](https://primorialsystems.com/downloads/Tabula_Epistemic_Learning_Preprint.pdf))
@@ -30,14 +31,19 @@ Architecture, empirical benchmarks, and negative/null-model ablations:
 ```text
 packages/tabula-core     @primorial/tabula-core — the associative & holographic substrate
                          (prime oscillator field, sedenion memory field, FHRR relational
-                         hologram, compact & sharded semantic memory banks, fail-closed
-                         SafetyMonitor). Browser + Node compatible.
+                         hologram, SoA register-bitmask compact & sharded semantic memory
+                         banks, PrimorialRingSSM, fail-closed SafetyMonitor). Browser + Node.
+
+packages/tabula-mcp      @primorial/tabula-mcp — JSON-RPC 2.0 Model Context Protocol (MCP)
+                         epistemic memory, symbolic math derivation & provenance-audit server
+                         (tabula_ask, tabula_teach_fact, tabula_audit_claim, tabula_derive_math,
+                         tabula_propose_conjecture, tabula_explain_provenance).
 
 apps/web                 @primorial/tabula-web — the continual learning server & thin UI:
                          TeacherAgent (teach → ask → grade → reinforce loop with FSRS),
                          conversational stack (memorized → operators → MDL shells →
                          rewrite rules → science operators → grounded critic → ask),
-                         persistent Node + node:sqlite observer server (port 8787), and
+                         binary-compacted Node + node:sqlite observer server (port 8787), and
                          a thin 18-module Vite + React 18 introspection & chat client.
 ```
 

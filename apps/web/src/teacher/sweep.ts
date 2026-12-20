@@ -42,6 +42,7 @@ import {
   type ResolutionVerdict,
   type VerificationItem
 } from './contradictions';
+import { detectAllConflicts } from './plaquetteHolonomy';
 import { verify, type Exercise } from './technical/verify';
 import { verifyBeliefGoal, type LearningGoal } from './plan';
 import { predicateVerb, type RelationPredicate } from './relations';
@@ -61,7 +62,7 @@ export const SWEEP_QUEUE_LIMIT = 8;
  * has already resolved.
  */
 export function sweepConflicts(teacher: TeacherAgent): VerificationItem[] {
-  const detected = detectConflicts(teacher.relations(), teacher.negationsList());
+  const detected = detectAllConflicts(teacher.relations(), teacher.negationsList());
   const resolved = teacher.sweepResolutionLedger();
   return triageConflicts(detected.filter((conflict) => !resolved.has(conflict.id)));
 }

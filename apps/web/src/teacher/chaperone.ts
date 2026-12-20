@@ -26,7 +26,7 @@ export interface ChaperoneProvider {
 export interface ChaperoneSettings {
   endpoint: string;
   apiKey: string;
-  model: string;
+  model: string; fastModel?: string;
 }
 
 export interface GeneratedEntry {
@@ -1309,4 +1309,111 @@ export class Chaperone {
 
     return { definitions, skipped, errors };
   }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// PHASE 9B — TWO-TIER CHAPERONE DISPATCHER (Fast Routine Grader + Primary Fallback)
+// ═══════════════════════════════════════════════════════════════════════════
+
+export interface TwoTierSemanticGrader extends SemanticGrader {
+  readonly primaryName: string;
+  readonly fastName: string | null;
+  isFastTierActive(): boolean;
+  demoteFastTier(reason?: string): void;
+  restoreFastTier(): void;
+  fastDemotionReason(): string | null;
+  stats(): { fastCalls: number; primaryCalls: number; fallbacks: number; fastActive: boolean };
+}
+
+/**
+ * Create a two-tier `SemanticGrader` that routes routine `grade()` calls to a
+ * lightweight `fastProvider` (`OBSERVER_CHAPERONE_FAST_MODEL`) and automatically
+ * falls back to `primaryProvider` (`OBSERVER_CHAPERONE_MODEL`) on transport/schema
+ * failure (`3` consecutive fast failures -> auto-demotion) or when `checkGrader`
+ * marks the fast model untrusted (`demoteFastTier`).
+ */
+export function createTwoTierSemanticGrader(
+  primaryProvider: ChaperoneProvider,
+  fastProvider?: ChaperoneProvider | null
+): TwoTierSemanticGrader | null {
+  const primaryGrader = semanticGrader(primaryProvider);
+  if (primaryGrader === null) return null;
+  const fastGrader =
+    fastProvider !== undefined && fastProvider !== null && fastProvider.name !== primaryProvider.name
+      ? semanticGrader(fastProvider)
+      : null;
+
+  let fastActive = fastGrader !== null;
+  let demotionReason: string | null = null;
+  let consecutiveFastFailures = 0;
+  let fastCalls = 0;
+  let primaryCalls = 0;
+  let fallbacks = 0;
+
+  return {
+    get name(): string {
+      return fastActive && fastGrader !== null ? fastGrader.name : primaryGrader.name;
+    },
+    primaryName: primaryGrader.name,
+    fastName: fastGrader?.name ?? null,
+    isFastTierActive(): boolean {
+      return fastActive && fastGrader !== null;
+    },
+    demoteFastTier(reason = 'failed grader reliability check'): void {
+      if (fastActive) {
+        fastActive = false;
+        demotionReason = reason;
+      }
+    },
+    restoreFastTier(): void {
+      if (fastGrader !== null) {
+        fastActive = true;
+        demotionReason = null;
+        consecutiveFastFailures = 0;
+      }
+    },
+    fastDemotionReason(): string | null {
+      return demotionReason;
+    },
+    stats() {
+      return { fastCalls, primaryCalls, fallbacks, fastActive: fastActive && fastGrader !== null };
+    },
+    async grade(utterance: string, answer: string, options?: { signal?: AbortSignal }): Promise<GradeOutcome | null> {
+      if (fastActive && fastGrader !== null) {
+        try {
+          fastCalls += 1;
+          const fastOutcome = await fastGrader.grade(utterance, answer, options);
+          if (fastOutcome !== null) {
+            consecutiveFastFailures = 0;
+            return fastOutcome;
+          }
+        } catch {
+          // Handled below via immediate primary fallback.
+        }
+        consecutiveFastFailures += 1;
+        fallbacks += 1;
+        if (consecutiveFastFailures >= 3) {
+          fastActive = false;
+          demotionReason = '3 consecutive fast-tier grading failures';
+        }
+      }
+      primaryCalls += 1;
+      return primaryGrader.grade(utterance, answer, options);
+    }
+  };
+}
+
+/** Build a two-tier `SemanticGrader` directly from `ChaperoneSettings`. */
+export function semanticGraderForSettings(
+  settings: ChaperoneSettings,
+  providerFactory: (s: ChaperoneSettings) => ChaperoneProvider = (s) =>
+    s.endpoint.trim().length > 0 ? new OpenAICompatProvider(s) : new NullChaperoneProvider()
+): TwoTierSemanticGrader | null {
+  const primaryProvider = providerFactory(settings);
+  const fastModel = settings.fastModel?.trim() ?? '';
+  const fastProvider =
+    fastModel.length > 0 && fastModel !== settings.model.trim()
+      ? providerFactory({ ...settings, model: fastModel })
+      : null;
+  return createTwoTierSemanticGrader(primaryProvider, fastProvider);
 }

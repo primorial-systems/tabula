@@ -28,8 +28,12 @@ export interface PersistenceStore {
   readonly kind: PersistenceKind;
   saveWordStates(states: WordState[]): Promise<void>;
   loadWordStates(): Promise<WordState[] | null>;
+  /** Phase 4A: Incremental dirty-set upsert + deletion for word states (optional; full saveWordStates is the fallback). */
+  upsertWordStates?(states: WordState[], deletedWords?: readonly string[]): Promise<void>;
   saveTraces(traces: SerializedTrace[]): Promise<void>;
   loadTraces(): Promise<SerializedTrace[]>;
+  /** Phase 4A: Incremental dirty-set upsert + deletion for traces (optional; full saveTraces is the fallback). */
+  upsertTraces?(traces: SerializedTrace[], deletedIds?: readonly string[]): Promise<void>;
   appendDiary(signals: ObserverSignal[]): Promise<void>;
   loadDiary(): Promise<ObserverSignal[]>;
   /** Upsert by word — callers save incrementally, so this must never drop
@@ -40,6 +44,8 @@ export interface PersistenceStore {
    *  weights, goal history, fade state, counters) as one JSON-serializable
    *  record — the deliberative layers must survive reloads too. */
   saveLearningState(state: Record<string, unknown>): Promise<void>;
+  /** Phase 4A: Optional partitioned learning-state upsert for dirty top-level fields only. */
+  upsertLearningState?(changedFields: Record<string, unknown>, allKeys: readonly string[]): Promise<void>;
   loadLearningState(): Promise<Record<string, unknown> | null>;
   /** The episodic memory (salient facts about the human, vocabulary
    *  mastery/failure, recurring topics, session-gap context) — persisted so

@@ -75,6 +75,8 @@ export const RULE_GRADE_DELTA = 0.2;
 /** Independent denials (with strength below the floor) that stop a rule. */
 export const RULE_DENIAL_STOP_COUNT = 2;
 
+const EMPTY_RULES: RewriteRule[] = [];
+
 export class RuleStore {
   private readonly rules: RewriteRule[] = [];
   private readonly denials: DerivationDenial[] = [];
@@ -168,6 +170,7 @@ export class RuleStore {
     if (this.nameIndex === null) {
       const index = new Map<string, RewriteRule[]>();
       for (const rule of this.rules) {
+        if (this.isStopped(rule.id)) continue;
         const bucket = index.get(rule.name);
         if (bucket === undefined) index.set(rule.name, [rule]);
         else bucket.push(rule);
@@ -175,9 +178,14 @@ export class RuleStore {
       this.nameIndex = index;
     }
     const active = this.nameIndex.get(name);
-    if (active === undefined) return [];
-    const stopped = active.filter((rule) => this.isStopped(rule.id));
-    return stopped.length === 0 ? active : active.filter((rule) => !this.isStopped(rule.id));
+    if (active === undefined) return EMPTY_RULES;
+    for (let i = 0; i < active.length; i += 1) {
+      if (!active[i].active) {
+        this.nameIndex = null;
+        return active.filter((rule) => !this.isStopped(rule.id));
+      }
+    }
+    return active;
   }
 
   /** True when the honesty layer has stopped the rule: two independent
@@ -194,11 +202,15 @@ export class RuleStore {
     const rule = this.byId.get(id);
     if (rule === undefined) return;
     rule.strength = Math.max(RULE_STRENGTH_FLOOR, Math.min(2, rule.strength + delta));
+    this.nameIndex = null;
   }
 
   setActive(id: string, active: boolean): void {
     const rule = this.byId.get(id);
-    if (rule !== undefined) rule.active = active;
+    if (rule !== undefined) {
+      rule.active = active;
+      this.nameIndex = null;
+    }
   }
 
   /** Corroboration: an independent source class now supports the rule. */
@@ -234,6 +246,7 @@ export class RuleStore {
     }
     const removed = this.denials.length - compacted.length;
     this.denials.splice(0, this.denials.length, ...compacted);
+    if (removed > 0) this.nameIndex = null;
     return removed;
   }
 
@@ -253,6 +266,7 @@ export class RuleStore {
     if (this.independentDenials(rule.id) >= RULE_DENIAL_STOP_COUNT && rule.strength <= RULE_STRENGTH_FLOOR) {
       rule.active = false;
     }
+    this.nameIndex = null;
   }
 
   denialsOf(id: string): DerivationDenial[] {

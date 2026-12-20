@@ -217,19 +217,32 @@ export interface LagProbeResult {
   topLags: Array<{ lag: number; score: number }>;
 }
 
+function fmix32(h: number): number {
+  let x = h | 0;
+  x ^= x >>> 16;
+  x = Math.imul(x, 0x85ebca6b);
+  x ^= x >>> 13;
+  x = Math.imul(x, 0xc2b2ae35);
+  x ^= x >>> 16;
+  return x >>> 0;
+}
+
 /**
  * Deterministic signed multi-probe hash embedding of topic tokens into `R^dim`
- * (L2-normalized when non-empty; zero vector when empty).
+ * (L2-normalized when non-empty; zero vector when empty). Applies Murmur3
+ * `fmix32` avalanche finalization so power-of-two `dim` moduli have zero
+ * FNV-1a low-bit correlation across sequential suffixes.
  */
 export function encodeTopicVector(tokens: readonly string[], dim: number): Float64Array {
   const out = new Float64Array(dim);
   let touched = false;
+  const probes = dim >= 256 ? 16 : 4;
   for (const raw of tokens) {
     const tok = raw.trim().toLowerCase();
     if (tok.length === 0) continue;
     touched = true;
-    for (let probe = 0; probe < 4; probe += 1) {
-      const h = fnv1a(`${tok}#${probe}`);
+    for (let probe = 0; probe < probes; probe += 1) {
+      const h = fmix32(fnv1a(`${tok}#${probe}`));
       const idx = (h >>> 1) % dim;
       const sign = (h & 1) === 0 ? 1 : -1;
       out[idx] += sign;

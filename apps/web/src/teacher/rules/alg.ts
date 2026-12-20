@@ -27,6 +27,8 @@ const rel = (lhs: Term, rhs: Term): Term => tSym('eq.rel', [lhs, rhs]);
 const plus = (a: Term, b: Term): Term => tSym('eq.plus', [a, b]);
 const times = (a: Term, b: Term): Term => tSym('eq.times', [a, b]);
 const minus = (a: Term, b: Term): Term => tSym('eq.minus', [a, b]);
+const dplus = (a: Term, b: Term): Term => tSym('eq.dplus', [a, b]);
+const dtimes = (a: Term, b: Term): Term => tSym('eq.dtimes', [a, b]);
 const solve = (equation: Term): Term => tSym('alg.solve', [equation]);
 
 const rule = (id: string, lhs: Term, rhs: Term): RewriteRule => ({
@@ -53,6 +55,11 @@ export const ALG_RULES: RewriteRule[] = [
   // x × c = r  ->  x = r ÷ c
   rule('alg.solve-times-r', solve(rel(times(X, c), r)), tSym('nat.div', [r, c])),
   // x − c = r  ->  x = r + c
-  rule('alg.solve-minus', solve(rel(minus(X, c), r)), tSym('nat.add', [r, c]))
+  rule('alg.solve-minus', solve(rel(minus(X, c), r)), tSym('nat.add', [r, c])),
+  // Phase 6A positional digit equations (> 100): still cite `alg.solve-*`!
+  rule('alg.solve-dplus-l', solve(rel(dplus(X, c), r)), tSym('dig.sub', [r, c])),
+  rule('alg.solve-dplus-r', solve(rel(dplus(c, X), r)), tSym('dig.sub', [r, c])),
+  rule('alg.solve-dtimes-l', solve(rel(dtimes(c, X), r)), tSym('dig.div', [r, c])),
+  rule('alg.solve-dtimes-r', solve(rel(dtimes(X, c), r)), tSym('dig.div', [r, c]))
 ];
 

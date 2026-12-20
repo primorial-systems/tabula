@@ -83,9 +83,32 @@ export function serializeBounded(term: Term, maxChars = 80): string {
   return text.length > maxChars ? `${text.slice(0, maxChars)}…` : text;
 }
 
-/** Structural equality. */
+/** Structural equality (zero-string-allocation iterative AST comparison). */
 export function equals(a: Term, b: Term): boolean {
-  return termToString(a) === termToString(b);
+  if (a === b) return true;
+  if (a.t !== b.t) return false;
+  if (a.t === 'lit' && b.t === 'lit') return a.value === b.value;
+  if (a.t === 'var' && b.t === 'var') return a.name === b.name;
+  const stackA: Term[] = [a];
+  const stackB: Term[] = [b];
+  while (stackA.length > 0) {
+    const na = stackA.pop()!;
+    const nb = stackB.pop()!;
+    if (na === nb) continue;
+    if (na.t !== nb.t) return false;
+    if (na.t === 'lit' && nb.t === 'lit') {
+      if (na.value !== nb.value) return false;
+    } else if (na.t === 'var' && nb.t === 'var') {
+      if (na.name !== nb.name) return false;
+    } else if (na.t === 'sym' && nb.t === 'sym') {
+      if (na.head !== nb.head || na.args.length !== nb.args.length) return false;
+      for (let i = 0; i < na.args.length; i += 1) {
+        stackA.push(na.args[i]);
+        stackB.push(nb.args[i]);
+      }
+    }
+  }
+  return true;
 }
 
 /** Node count. ITERATIVE — a derivation term can be tens of thousands of
@@ -134,7 +157,7 @@ export function matchPattern(pattern: Term, term: Term, bindings: Map<string, Te
       return bindings;
     }
     case 'lit':
-      return equals(pattern, term) ? bindings : null;
+      return term.t === 'lit' && pattern.value === term.value ? bindings : null;
     case 'sym': {
       if (term.t !== 'sym' || term.head !== pattern.head || term.args.length !== pattern.args.length) return null;
       for (let i = 0; i < pattern.args.length; i += 1) {
@@ -161,8 +184,24 @@ export function substitute(template: Term, bindings: ReadonlyMap<string, Term>):
     }
     case 'lit':
       return template;
-    case 'sym':
-      return template.args.length === 0 ? template : tSym(template.head, template.args.map((arg) => substitute(arg, bindings)));
+    case 'sym': {
+      const len = template.args.length;
+      if (len === 0) return template;
+      let nextArgs: Term[] | null = null;
+      for (let i = 0; i < len; i += 1) {
+        const orig = template.args[i];
+        const sub = substitute(orig, bindings);
+        if (sub !== orig) {
+          if (nextArgs === null) {
+            nextArgs = template.args.slice(0, i);
+          }
+          nextArgs.push(sub);
+        } else if (nextArgs !== null) {
+          nextArgs.push(orig);
+        }
+      }
+      return nextArgs === null ? template : { t: 'sym', head: template.head, args: nextArgs };
+    }
   }
 }
 

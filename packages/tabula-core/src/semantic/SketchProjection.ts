@@ -127,17 +127,33 @@ export class SignedRandomProjection {
   project(x: ArrayLike<number>): Float64Array {
     const out = new Float64Array(this.outputDim);
     const n = Math.min(x.length, this.inputDim);
+    // Phase 5B: Extract active non-zero columns once in ascending j order so
+    // summation order is bit-for-bit identical (0 ULP drift) while skipping
+    // ~98% quiescent columns across all outputDim rows.
+    const activeCols: number[] = [];
+    const activeVals: number[] = [];
+    for (let j = 0; j < n; j++) {
+      const value = x[j];
+      if (value === 0 || !Number.isFinite(value)) continue;
+      activeCols.push(j);
+      activeVals.push(value);
+    }
+    const activeCount = activeCols.length;
+    if (activeCount === 0) return out;
+
+    const weights = this.weights;
+    const scale = this.scale;
+    const inDim = this.inputDim;
     for (let i = 0; i < this.outputDim; i++) {
-      const row = i * this.inputDim;
+      const row = i * inDim;
       let sum = 0;
-      for (let j = 0; j < n; j++) {
-        const value = x[j];
-        if (value === 0 || !Number.isFinite(value)) continue;
-        const w = this.weights[row + j];
-        if (w === 0) continue;
-        sum += w * value;
+      for (let k = 0; k < activeCount; k++) {
+        const w = weights[row + activeCols[k]];
+        if (w !== 0) {
+          sum += w * activeVals[k];
+        }
       }
-      out[i] = sum * this.scale;
+      out[i] = sum * scale;
     }
     return out;
   }

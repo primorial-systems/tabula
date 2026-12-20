@@ -259,6 +259,8 @@ export interface MemoryBank {
   reinforce(traceId: string, amount?: number): boolean;
   /** P11: accumulate grade evidence for a trace (retrieval usefulness). */
   bumpUtility(traceId: string, amount: number): void;
+  /** Phase 4A: read a trace's grade-evidence utility extra without allocating a full serialized snapshot. */
+  utilityExtraOf?(traceId: string): number;
   clear(): void;
   setCapacity(capacity: number): void;
   stats(): { traceCount: number; capacity: number; consolidatedCount: number; storeCount: number; recallCount: number; prunedCount: number };
@@ -422,7 +424,7 @@ export function traceUtility(
 }
 
 /** (v - mean) normalized to unit length; a zero result stays zero. */
-function centerAndNormalize(vector: readonly number[], mean: Float64Array): Float64Array {
+function centerAndNormalize(vector: ArrayLike<number>, mean: Float64Array): Float64Array {
   const out = new Float64Array(vector.length);
   let norm = 0;
   for (let i = 0; i < vector.length; i += 1) {
@@ -445,15 +447,130 @@ function centeredCosine(a: Float64Array, b: Float64Array): number {
   return dot < 0 ? 0 : dot > 1 ? 1 : dot;
 }
 
+/** First 256 primes mapped to bit positions 0..255 for 4x64-bit prime bitmasks (Phase 5A). */
+const PRIME_TO_BIT_INDEX: ReadonlyMap<number, number> = (() => {
+  const map = new Map<number, number>();
+  const primes: number[] = [];
+  let candidate = 2;
+  while (primes.length < 256) {
+    let ok = true;
+    for (let i = 0; i < primes.length; i += 1) {
+      const p = primes[i];
+      if (p * p > candidate) break;
+      if (candidate % p === 0) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) {
+      map.set(candidate, primes.length);
+      primes.push(candidate);
+    }
+    candidate += candidate === 2 ? 1 : 2;
+  }
+  return map;
+})();
+
+/** Overflow/underflow-safe unit L2 normalization of an SMF Float64Array; null if zero. */
+function buildUnitSmf(raw: Float64Array): Float64Array | null {
+  const n = raw.length;
+  let maxAbs = 0;
+  for (let i = 0; i < n; i += 1) {
+    const a = Math.abs(raw[i]);
+    if (a > maxAbs) maxAbs = a;
+  }
+  if (maxAbs === 0) return null;
+  const invMax = 1 / maxAbs;
+  let normSq = 0;
+  const out = new Float64Array(n);
+  for (let i = 0; i < n; i += 1) {
+    const scaled = raw[i] * invMax;
+    out[i] = scaled;
+    normSq += scaled * scaled;
+  }
+  const norm = Math.sqrt(normSq);
+  if (norm === 0) return null;
+  const invNorm = 1 / norm;
+  for (let i = 0; i < n; i += 1) out[i] *= invNorm;
+  return out;
+}
+
+function dotUnitSmf(a: Float64Array, b: Float64Array): number {
+  const n = a.length;
+  let dot = 0;
+  let i = 0;
+  const limit = n - 3;
+  for (; i < limit; i += 4) {
+    dot += a[i] * b[i] + a[i + 1] * b[i + 1] + a[i + 2] * b[i + 2] + a[i + 3] * b[i + 3];
+  }
+  for (; i < n; i += 1) dot += a[i] * b[i];
+  return dot < -1 ? -1 : dot > 1 ? 1 : dot;
+}
+
+function dotUnitSmf128(cue: Float64Array, flat: Float64Array, base: number): number {
+  let d0 = 0;
+  let d1 = 0;
+  let d2 = 0;
+  let d3 = 0;
+  for (let i = 0; i < 128; i += 4) {
+    d0 += cue[i] * flat[base + i];
+    d1 += cue[i + 1] * flat[base + i + 1];
+    d2 += cue[i + 2] * flat[base + i + 2];
+    d3 += cue[i + 3] * flat[base + i + 3];
+  }
+  const dot = (d0 + d1) + (d2 + d3);
+  return dot < -1 ? -1 : dot > 1 ? 1 : dot;
+}
+
 export class CompactMemoryBank implements MemoryBank {
   private readonly traces = new Map<string, CompactTrace>();
-  private readonly index = new Map<number, Set<string>>();
   private readonly config: Required<CompactMemoryBankOptions>;
   private storeCounter = 0;
   private recallCounter = 0;
   private prunedCounter = 0;
   /** P11: grade-evidence extras (graded-correct answers), per trace id. */
   private readonly utilityExtras = new Map<string, number>();
+
+  // ── Phase 5A: Contiguous SoA & 256-Prime 8x32-bit Register Bitmask Sidecar ─
+  private slotCapacity = 256;
+  private nextSlot = 0;
+  private readonly freeSlots: number[] = [];
+  private readonly traceIdToSlot = new Map<string, number>();
+  private slotTraces: Array<CompactTrace | null> = new Array(256).fill(null);
+  /** 8 x uint32 (256-bit) indexed-prime mask per slot (`slot * 8 .. slot * 8 + 7`), zero BigInt boxing. */
+  private slotPrimeMasks = new Uint32Array(256 * 8);
+  private slotNorm = new Float64Array(256);
+  /** Contiguous inline <= 8 non-zero (rank, amp) storage (`255` sentinel falls back to heap arrays). */
+  private slotInlineNzCount = new Uint8Array(256);
+  private flatNzRanks8 = new Int16Array(256 * 8);
+  private flatNzAmps8 = new Float64Array(256 * 8);
+  private slotNzRanks: Array<Int16Array | null> = new Array(256).fill(null);
+  private slotNzPrimes: Array<Int32Array | null> = new Array(256).fill(null);
+  private slotNzAmps: Array<Float64Array | null> = new Array(256).fill(null);
+  private slotUnitSmf: Array<Float64Array | null> = new Array(256).fill(null);
+  /** Contiguous stride-128 flat Float64Array for production 128-dim SMF cosine scans. */
+  private flatUnitSmf128 = new Float64Array(256 * 128);
+  private slotHasUnit128 = new Uint8Array(256);
+  private slotPhaseRanks: Array<Int16Array | null> = new Array(256).fill(null);
+  private slotPhasePrimes: Array<Int32Array | null> = new Array(256).fill(null);
+  private slotPhases: Array<Float64Array | null> = new Array(256).fill(null);
+  private slotPhaseAmps: Array<Float64Array | null> = new Array(256).fill(null);
+  private slotPhaseFreqs: Array<Float64Array | null> = new Array(256).fill(null);
+  private slotHasNonStdPrime = new Uint8Array(256);
+  /** Integer-slot inverted postings: prime -> active slot indices (O(1) swap-remove). */
+  private readonly primeSlots = new Map<number, number[]>();
+  private readonly primeSlotPos = new Map<number, Map<number, number>>();
+  /** Reusable zero-allocation query epoch scratch arrays. */
+  private queryEpoch = 0;
+  private seenSlotEpoch = new Uint32Array(256);
+  private candidateScratch = new Int32Array(256);
+  private readonly cueRankEpoch = new Uint32Array(256);
+  private readonly cuePhaseRankEpoch = new Uint32Array(256);
+  private readonly cueFreqRankEpoch = new Uint32Array(256);
+  private readonly cuePhaseByRank = new Float64Array(256);
+  private readonly cueAmpByRank = new Float64Array(256);
+  private readonly cueFreqByRank = new Float64Array(256);
+
   // ── Sketch centering state (readout only) ─────────────────────────────
   /** Running sum of stored sketch vectors (null until the first store). */
   private sketchSum: Float64Array | null = null;
@@ -516,7 +633,7 @@ export class CompactMemoryBank implements MemoryBank {
   private centeredOf(trace: CompactTrace, mean: Float64Array): Float64Array {
     const cached = this.centeredCache.get(trace.id);
     if (cached !== undefined) return cached;
-    const centered = centerAndNormalize(trace.smf.toArray(), mean);
+    const centered = centerAndNormalize(trace.smf.rawComponents(), mean);
     this.centeredCache.set(trace.id, centered);
     return centered;
   }
@@ -632,8 +749,14 @@ export class CompactMemoryBank implements MemoryBank {
 
     this.recallCounter += 1;
 
-    const { scored } = this.scoreCandidates(query);
+    if (limit <= 64) {
+      const { scored } = this.scoreCandidates(query, limit);
+      for (const hit of scored) this.touch(hit.trace);
+      for (const hit of scored) hit.consolidated = hit.trace.consolidated;
+      return scored;
+    }
 
+    const { scored } = this.scoreCandidates(query);
     scored.sort((a, b) => b.score - a.score);
     const hits = scored.slice(0, limit);
     for (const hit of hits) this.touch(hit.trace);
@@ -668,170 +791,563 @@ export class CompactMemoryBank implements MemoryBank {
   prefilterCandidateCount(query: RecallQuery): number {
     if (!query.smf && (!query.primes || query.primes.length === 0)) return 0;
     if (this.traces.size === 0) return 0;
-    const cuePrimes = query.primes ? [...new Set(query.primes)] : undefined;
-    return this.candidatesFor(cuePrimes).length;
+    const epoch = this.advanceQueryEpoch();
+    const cue = this.prepareCuePrimes(query.primes, epoch);
+    return this.candidateSlotsFor(cue, epoch);
+  }
+
+  private advanceQueryEpoch(): number {
+    this.queryEpoch = (this.queryEpoch + 1) >>> 0;
+    if (this.queryEpoch === 0) {
+      this.seenSlotEpoch.fill(0);
+      this.cueRankEpoch.fill(0);
+      this.cuePhaseRankEpoch.fill(0);
+      this.cueFreqRankEpoch.fill(0);
+      this.queryEpoch = 1;
+    }
+    return this.queryEpoch;
+  }
+
+  private prepareCuePrimes(
+    rawPrimes: readonly number[] | undefined,
+    epoch: number
+  ): {
+    uniquePrimes: number[];
+    q0: number;
+    q1: number;
+    q2: number;
+    q3: number;
+    q4: number;
+    q5: number;
+    q6: number;
+    q7: number;
+    nonStdSet: Set<number> | null;
+  } {
+    const uniquePrimes: number[] = [];
+    let q0 = 0;
+    let q1 = 0;
+    let q2 = 0;
+    let q3 = 0;
+    let q4 = 0;
+    let q5 = 0;
+    let q6 = 0;
+    let q7 = 0;
+    let nonStdSet: Set<number> | null = null;
+    if (rawPrimes === undefined || rawPrimes.length === 0) {
+      return { uniquePrimes, q0, q1, q2, q3, q4, q5, q6, q7, nonStdSet };
+    }
+    for (let i = 0; i < rawPrimes.length; i += 1) {
+      const p = rawPrimes[i];
+      const r = PRIME_TO_BIT_INDEX.get(p);
+      if (r !== undefined) {
+        if (this.cueRankEpoch[r] === epoch) continue;
+        this.cueRankEpoch[r] = epoch;
+        uniquePrimes.push(p);
+        const bit = 1 << (r & 31);
+        switch (r >> 5) {
+          case 0:
+            q0 |= bit;
+            break;
+          case 1:
+            q1 |= bit;
+            break;
+          case 2:
+            q2 |= bit;
+            break;
+          case 3:
+            q3 |= bit;
+            break;
+          case 4:
+            q4 |= bit;
+            break;
+          case 5:
+            q5 |= bit;
+            break;
+          case 6:
+            q6 |= bit;
+            break;
+          default:
+            q7 |= bit;
+            break;
+        }
+      } else {
+        if (nonStdSet === null) nonStdSet = new Set();
+        if (nonStdSet.has(p)) continue;
+        nonStdSet.add(p);
+        uniquePrimes.push(p);
+      }
+    }
+    return { uniquePrimes, q0, q1, q2, q3, q4, q5, q6, q7, nonStdSet };
+  }
+
+  private candidateSlotsFor(
+    cue: {
+      uniquePrimes: readonly number[];
+      q0: number;
+      q1: number;
+      q2: number;
+      q3: number;
+      q4: number;
+      q5: number;
+      q6: number;
+      q7: number;
+      nonStdSet: Set<number> | null;
+    },
+    epoch: number
+  ): number {
+    const out = this.candidateScratch;
+    let count = 0;
+    const cueLen = cue.uniquePrimes.length;
+    if (cueLen === 0) {
+      const limit = this.nextSlot;
+      const slotTraces = this.slotTraces;
+      for (let s = 0; s < limit; s += 1) {
+        if (slotTraces[s] !== null) {
+          out[count] = s;
+          count += 1;
+        }
+      }
+      return count;
+    }
+
+    // For broad prime cues (> 20 unique primes) with no exotic non-standard
+    // primes, sweep the contiguous 8-word 256-bit Uint32Array register masks directly.
+    if (cueLen > 20 && cue.nonStdSet === null) {
+      const limit = this.nextSlot;
+      const slotTraces = this.slotTraces;
+      const masks = this.slotPrimeMasks;
+      const { q0, q1, q2, q3, q4, q5, q6, q7 } = cue;
+      for (let s = 0; s < limit; s += 1) {
+        if (slotTraces[s] === null) continue;
+        const base = s << 3;
+        if (
+          ((masks[base] & q0) |
+            (masks[base + 1] & q1) |
+            (masks[base + 2] & q2) |
+            (masks[base + 3] & q3) |
+            (masks[base + 4] & q4) |
+            (masks[base + 5] & q5) |
+            (masks[base + 6] & q6) |
+            (masks[base + 7] & q7)) !==
+          0
+        ) {
+          out[count] = s;
+          count += 1;
+        }
+      }
+      return count;
+    }
+
+    // Sparse cue fast path: integer slot postings + O(1) epoch array dedup.
+    const seen = this.seenSlotEpoch;
+    for (let i = 0; i < cueLen; i += 1) {
+      const slots = this.primeSlots.get(cue.uniquePrimes[i]);
+      if (slots === undefined) continue;
+      for (let j = 0; j < slots.length; j += 1) {
+        const slot = slots[j];
+        if (seen[slot] !== epoch) {
+          seen[slot] = epoch;
+          out[count] = slot;
+          count += 1;
+        }
+      }
+    }
+    return count;
   }
 
   /** Score every prefiltered candidate for a cue (the shared scoring loop
-   *  behind `recall` and `recallAll`). Returns the scored list (unsorted)
-   *  and the prefilter count it was built from. */
-  private scoreCandidates(query: RecallQuery): {
+   *  behind `recall` and `recallAll`). When `topKLimit` (<= 64) is supplied,
+   *  maintains a sorted top-K buffer directly without allocating or sorting
+   *  thousands of losing candidate objects. */
+  private scoreCandidates(
+    query: RecallQuery,
+    topKLimit?: number
+  ): {
     scored: RecallResultLike<CompactTrace>[];
     prefilterCount: number;
   } {
-    const cuePrimes = query.primes ? [...new Set(query.primes)] : undefined;
-    const candidates = this.candidatesFor(cuePrimes);
-    const prefilterCount = candidates.length;
+    const epoch = this.advanceQueryEpoch();
+    const cue = this.prepareCuePrimes(query.primes, epoch);
+    const prefilterCount = this.candidateSlotsFor(cue, epoch);
+    const candidateSlots = this.candidateScratch;
 
     const useSmf = query.smf !== undefined;
-    const useOverlap = cuePrimes !== undefined && cuePrimes.length > 0;
-    // W1: the phase term joins the blend whenever the cue carries a phase
-    // configuration — a trace without stored phases scores 0 on it (a moment
-    // without a stored phase configuration cannot phase-lock with the cue).
-    //
-    // The cue ensemble is folded from the index-aligned query arrays BEFORE
-    // the dedup `cuePrimes` performs, so a duplicate prime in the cue can
-    // never misalign its phase/amplitude. The cue side is gated like the
-    // store side: a quiescent oscillator's phase is not a reading, so a cue
-    // prime whose live amplitude is below the index threshold is excluded
-    // (absent amplitudes treat the cue as excited, preserving legacy calls).
-    let cuePhasesByPrime: Map<number, number> | undefined;
-    let cueAmpByPrime: Map<number, number> | undefined;
+    const cuePrimeCount = cue.uniquePrimes.length;
+    const useOverlap = cuePrimeCount > 0;
+    const sqrtCueCount = useOverlap ? Math.sqrt(cuePrimeCount) : 0;
+
+    const coRotating = this.config.phaseTerm === 'coRotating';
+    const phaseOff = this.config.phaseTerm === 'off';
+
+    let hasCuePhases = false;
+    let hasNonStdPhasePrime = false;
+    let cuePhasesByPrimeFallback: Map<number, number> | undefined;
+    let cueAmpByPrimeFallback: Map<number, number> | undefined;
+    let cueFreqByPrimeFallback: Map<number, number> | undefined;
+    let hasCueFreqs = false;
+
     if (useOverlap && query.phases !== undefined && query.phases.length > 0 && query.primes !== undefined) {
-      cuePhasesByPrime = new Map();
-      cueAmpByPrime = new Map();
       for (let i = 0; i < query.primes.length; i += 1) {
         const phase = query.phases[i];
         if (phase === undefined || !Number.isFinite(phase)) continue;
-        cuePhasesByPrime.set(query.primes[i], phase);
-        cueAmpByPrime.set(query.primes[i], query.amplitudes?.[i] ?? 1);
+        const p = query.primes[i];
+        const amp = query.amplitudes?.[i] ?? 1;
+        const r = PRIME_TO_BIT_INDEX.get(p);
+        if (r !== undefined) {
+          this.cuePhaseRankEpoch[r] = epoch;
+          this.cuePhaseByRank[r] = phase;
+          this.cueAmpByRank[r] = amp;
+          hasCuePhases = true;
+        } else {
+          hasNonStdPhasePrime = true;
+          hasCuePhases = true;
+        }
+      }
+      if (coRotating && query.phaseFrequencies !== undefined) {
+        for (let i = 0; i < query.primes.length; i += 1) {
+          const phase = query.phases[i];
+          if (phase === undefined || !Number.isFinite(phase)) continue;
+          const frequency = query.phaseFrequencies[i];
+          if (frequency === undefined || !Number.isFinite(frequency)) continue;
+          const r = PRIME_TO_BIT_INDEX.get(query.primes[i]);
+          if (r !== undefined) {
+            this.cueFreqRankEpoch[r] = epoch;
+            this.cueFreqByRank[r] = frequency;
+            hasCueFreqs = true;
+          } else {
+            hasCueFreqs = true;
+          }
+        }
+      }
+      if (hasNonStdPhasePrime) {
+        cuePhasesByPrimeFallback = new Map();
+        cueAmpByPrimeFallback = new Map();
+        for (let i = 0; i < query.primes.length; i += 1) {
+          const phase = query.phases[i];
+          if (phase === undefined || !Number.isFinite(phase)) continue;
+          cuePhasesByPrimeFallback.set(query.primes[i], phase);
+          cueAmpByPrimeFallback.set(query.primes[i], query.amplitudes?.[i] ?? 1);
+        }
+        if (coRotating && query.phaseFrequencies !== undefined) {
+          cueFreqByPrimeFallback = new Map();
+          for (let i = 0; i < query.primes.length; i += 1) {
+            const frequency = query.phaseFrequencies[i];
+            if (frequency === undefined || !Number.isFinite(frequency)) continue;
+            cueFreqByPrimeFallback.set(query.primes[i], frequency);
+          }
+        }
       }
     }
-    // §4.2: the cue side of the co-rotating frame — the natural frequency of
-    // each cue prime (index-aligned with `primes`/`phases`) and the cue
-    // moment's simulated time. Only read in the 'coRotating' phaseTerm mode;
-    // the raw frame never needs them and stays bit-identical to the control.
-    const coRotating = this.config.phaseTerm === 'coRotating';
-    const phaseOff = this.config.phaseTerm === 'off';
-    let cueFreqByPrime: Map<number, number> | undefined;
-    if (coRotating && query.phaseFrequencies !== undefined && cuePhasesByPrime !== undefined && query.primes !== undefined) {
-      cueFreqByPrime = new Map();
-      for (let i = 0; i < query.primes.length; i += 1) {
-        const frequency = query.phaseFrequencies[i];
-        if (frequency === undefined || !Number.isFinite(frequency)) continue;
-        cueFreqByPrime.set(query.primes[i], frequency);
-      }
-    }
-    const usePhase = cuePhasesByPrime !== undefined && cuePhasesByPrime.size > 0;
-    // §4.2: under the co-rotating frame the phase term additionally needs the
-    // cue moment's clock and its oscillators' natural frequencies — without
-    // them there is no co-rotating reading, and the term is honestly absent
-    // (mirroring the store-side rule that a moment without stored phases
-    // cannot phase-lock). Under `phaseTerm: 'off'` the term never joins the
-    // blend, whatever the metadata: the remaining weights renormalize.
+
+    const usePhase = hasCuePhases;
     const phaseTermUsable =
       usePhase &&
       !phaseOff &&
       (!coRotating ||
-        (query.simTime !== undefined &&
-          Number.isFinite(query.simTime) &&
-          cueFreqByPrime !== undefined &&
-          cueFreqByPrime.size > 0));
-    // W1: the cue moment's coherence gates the orientation term — an
-    // incoherent moment has no reliable orientation, so its SMF weight
-    // halves at coherence 0 and reaches full at coherence 1.
-    const coherence = query.coherence !== undefined && Number.isFinite(query.coherence)
-      ? clampRange(query.coherence, 0, 1)
-      : 1;
-    const smfGate = 0.5 + 0.5 * coherence;
-    const weightTotal =
-      (useSmf ? this.config.smfWeight * smfGate : 0) +
-      (useOverlap ? this.config.overlapWeight : 0) +
-      (phaseTermUsable ? this.config.phaseWeight : 0);
+        (query.simTime !== undefined && Number.isFinite(query.simTime) && hasCueFreqs));
 
-    // SKETCH CENTERING (readout): the corpus mean carries most of a sketch's
-    // magnitude, so the raw cosine floor sits high; centering both sides
-    // restores the discriminative range. Off by default (honest control).
+    const coherence =
+      query.coherence !== undefined && Number.isFinite(query.coherence)
+        ? clampRange(query.coherence, 0, 1)
+        : 1;
+    const smfGate = 0.5 + 0.5 * coherence;
+    const smfW = useSmf ? this.config.smfWeight * smfGate : 0;
+    const ovW = useOverlap ? this.config.overlapWeight : 0;
+    const phW = phaseTermUsable ? this.config.phaseWeight : 0;
+    const weightTotal = smfW + ovW + phW;
+
     const sketchMean = this.currentMean();
     const centeredCue =
       sketchMean !== null && query.smf !== undefined
-        ? centerAndNormalize(query.smf.toArray(), sketchMean)
+        ? centerAndNormalize(query.smf.rawComponents(), sketchMean)
         : null;
+    const cueUnitSmf =
+      useSmf && centeredCue === null && query.smf !== undefined
+        ? buildUnitSmf(query.smf.rawComponents())
+        : null;
+    const cueSmfWidth = query.smf?.width ?? 0;
 
-    const scored: RecallResultLike<CompactTrace>[] = [];
-    for (const trace of candidates) {
-      // The trace's amplitude and phase lookups are built ONCE per candidate
-      // and shared by both scorers — the recall loop never rebuilds them.
-      const traceAmpByPrime = new Map<number, number>();
-      let traceNormSq = 0;
-      for (let i = 0; i < trace.primes.length; i += 1) {
-        const amplitude = trace.amplitudes[i];
-        traceAmpByPrime.set(trace.primes[i], amplitude);
-        traceNormSq += amplitude * amplitude;
-      }
-      let tracePhaseByPrime: Map<number, number> | undefined;
-      let traceFreqByPrime: Map<number, number> | undefined;
-      if (usePhase) {
-        tracePhaseByPrime = new Map();
-        for (let i = 0; i < trace.phasePrimes.length; i += 1) {
-          tracePhaseByPrime.set(trace.phasePrimes[i], trace.phases[i]);
-        }
-        if (coRotating) {
-          traceFreqByPrime = new Map();
-          const frequencies = trace.phaseFrequencies;
-          if (frequencies !== undefined) {
-            for (let i = 0; i < trace.phasePrimes.length && i < frequencies.length; i += 1) {
-              const frequency = frequencies[i];
-              if (!Number.isFinite(frequency)) continue;
-              traceFreqByPrime.set(trace.phasePrimes[i], frequency);
+    const threshold = this.config.indexThreshold;
+    const useTopK = topKLimit !== undefined && topKLimit > 0 && topKLimit <= 64;
+    const kCap = useTopK ? topKLimit! : 0;
+    const topSlots = useTopK ? new Int32Array(kCap) : null;
+    const topScores = useTopK ? new Float64Array(kCap) : null;
+    const topSmf = useTopK ? new Float64Array(kCap) : null;
+    const topOv = useTopK ? new Float64Array(kCap) : null;
+    const topPh = useTopK ? new Float64Array(kCap) : null;
+    let topCount = 0;
+    let minTopScore = Number.NEGATIVE_INFINITY;
+    const scored = useTopK ? [] : new Array<RecallResultLike<CompactTrace>>(prefilterCount);
+    const cueIs128 = cueSmfWidth === 128 && cueUnitSmf !== null && centeredCue === null;
+    const flat128 = this.flatUnitSmf128;
+    const has128 = this.slotHasUnit128;
+    const inlineNzCount = this.slotInlineNzCount;
+    const flatRanks8 = this.flatNzRanks8;
+    const flatAmps8 = this.flatNzAmps8;
+    const slotNorm = this.slotNorm;
+    const cueRankEpoch = this.cueRankEpoch;
+    const cueNoNonStd = cue.nonStdSet === null;
+    const invWeightTotal = weightTotal !== 0 ? 1 / weightTotal : 0;
+
+    for (let c = 0; c < prefilterCount; c += 1) {
+      const slot = candidateSlots[c];
+
+      // 1. Amplitude Overlap Score first (inline flat arrays, 0 heap pointer chases)
+      let overlapScore = 0;
+      if (useOverlap) {
+        const tNorm = slotNorm[slot];
+        if (tNorm > 0) {
+          let dot = 0;
+          const inlineLen = inlineNzCount[slot];
+          if (inlineLen <= 8) {
+            const base8 = slot << 3;
+            for (let k = 0; k < inlineLen; k += 1) {
+              if (cueRankEpoch[flatRanks8[base8 + k]] === epoch) {
+                dot += flatAmps8[base8 + k];
+              }
             }
+          } else {
+            const nzRanks = this.slotNzRanks[slot]!;
+            const nzAmps = this.slotNzAmps[slot]!;
+            if (cueNoNonStd && this.slotHasNonStdPrime[slot] === 0) {
+              for (let k = 0; k < nzRanks.length; k += 1) {
+                if (cueRankEpoch[nzRanks[k]] === epoch) {
+                  dot += nzAmps[k];
+                }
+              }
+            } else {
+              const nzPrimes = this.slotNzPrimes[slot]!;
+              for (let k = 0; k < nzRanks.length; k += 1) {
+                const r = nzRanks[k];
+                if (r >= 0) {
+                  if (cueRankEpoch[r] === epoch) dot += nzAmps[k];
+                } else if (cue.nonStdSet !== null && cue.nonStdSet.has(nzPrimes[k])) {
+                  dot += nzAmps[k];
+                }
+              }
+            }
+          }
+          const ov = dot / (sqrtCueCount * tNorm);
+          overlapScore = ov > 1 ? 1 : ov;
+        }
+      }
+
+      // Exact branch-and-bound prune BEFORE 128-float SMF dot product (smfScore <= 1 always):
+      if (useTopK && phW === 0 && topCount === kCap && weightTotal > 0) {
+        if ((smfW + ovW * overlapScore) * invWeightTotal + 1e-12 <= minTopScore) continue;
+      }
+
+      // 2. SMF Cosine Score (contiguous stride-128 Float64Array fast path)
+      let smfScore = 0;
+      if (useSmf && query.smf !== undefined) {
+        if (cueIs128 && has128[slot] === 1) {
+          smfScore = dotUnitSmf128(cueUnitSmf!, flat128, slot << 7);
+        } else if (centeredCue !== null) {
+          const trace = this.slotTraces[slot]!;
+          smfScore = centeredCosine(centeredCue, this.centeredOf(trace, sketchMean!));
+        } else if (cueUnitSmf !== null) {
+          const tUnit = this.slotUnitSmf[slot];
+          if (tUnit !== null) {
+            smfScore =
+              tUnit.length === cueSmfWidth
+                ? dotUnitSmf(cueUnitSmf, tUnit)
+                : query.smf.coherenceWith(this.slotTraces[slot]!.smf);
           }
         }
       }
-      const smfScore =
-        useSmf && query.smf
-          ? centeredCue !== null
-            ? centeredCosine(centeredCue, this.centeredOf(trace, sketchMean!))
-            : query.smf.coherenceWith(trace.smf)
-          : 0;
-      const overlapScore = useOverlap
-        ? this.amplitudeOverlap(cuePrimes, traceAmpByPrime, traceNormSq)
-        : 0;
-      // The order parameter is reported under `holographicScore` in every
-      // phaseTerm mode (the raw proximity reading when 'off' — a diagnostic,
-      // weightless); only the BLEND depends on the mode via `phaseTermUsable`.
-      const phaseScore =
-        usePhase && coRotating
-          ? phaseTermUsable
-            ? this.phaseOrderParameterCoRotating(
-                cuePhasesByPrime!,
-                cueAmpByPrime!,
-                cueFreqByPrime!,
-                query.simTime!,
-                tracePhaseByPrime!,
-                traceAmpByPrime,
-                traceFreqByPrime ?? new Map(),
-                trace.storedSimTime
-              )
-            : 0
-          : usePhase
-            ? this.phaseOrderParameter(cuePhasesByPrime!, cueAmpByPrime!, tracePhaseByPrime!, traceAmpByPrime)
-            : 0;
-      const weighted =
-        (useSmf ? this.config.smfWeight * smfGate * smfScore : 0) +
-        (useOverlap ? this.config.overlapWeight * overlapScore : 0) +
-        (phaseTermUsable ? this.config.phaseWeight * phaseScore : 0);
-      scored.push({
-        trace,
-        score: requireFinite(safeDivide(weighted, weightTotal, 0), 'compact-recall.score'),
-        smfScore,
-        overlapScore,
-        holographicScore: phaseScore,
-        consolidated: trace.consolidated
-      });
+
+      // Early upper-bound skip in top-K mode when phaseTerm is off (`phW === 0`):
+      if (useTopK && phW === 0 && topCount === kCap) {
+        const fastScore = weightTotal !== 0 ? (smfW * smfScore + ovW * overlapScore) * invWeightTotal : 0;
+        if (fastScore + 1e-12 <= minTopScore) continue;
+      }
+
+      // 3. Phase Order Parameter (holographicScore) over precomputed sparse arrays
+      let phaseScore = 0;
+      if (usePhase) {
+        const pRanks = this.slotPhaseRanks[slot];
+        if (pRanks !== null && pRanks.length > 0) {
+          if (!hasNonStdPhasePrime && this.slotHasNonStdPrime[slot] === 0) {
+            const pVals = this.slotPhases[slot]!;
+            const pAmps = this.slotPhaseAmps[slot]!;
+            if (coRotating) {
+              if (phaseTermUsable) {
+                const traceSimTime = this.slotTraces[slot]!.storedSimTime;
+                const pFreqs = this.slotPhaseFreqs[slot];
+                if (traceSimTime !== undefined && Number.isFinite(traceSimTime) && pFreqs !== null) {
+                  const cueSimTime = query.simTime!;
+                  let sx = 0;
+                  let sy = 0;
+                  let weightSum = 0;
+                  for (let k = 0; k < pRanks.length; k += 1) {
+                    const r = pRanks[k];
+                    if (this.cuePhaseRankEpoch[r] !== epoch || this.cueFreqRankEpoch[r] !== epoch) continue;
+                    if (this.cueAmpByRank[r] < threshold) continue;
+                    const weight = pAmps[k];
+                    if (weight < threshold) continue;
+                    const tFreq = pFreqs[k];
+                    if (!Number.isFinite(tFreq)) continue;
+                    const delta = (pVals[k] - tFreq * traceSimTime) - (this.cuePhaseByRank[r] - this.cueFreqByRank[r] * cueSimTime);
+                    sx += weight * Math.cos(delta);
+                    sy += weight * Math.sin(delta);
+                    weightSum += weight;
+                  }
+                  if (weightSum > 0) {
+                    const op = Math.hypot(sx, sy) / weightSum;
+                    phaseScore = op > 1 ? 1 : op;
+                  }
+                }
+              }
+            } else {
+              let sx = 0;
+              let sy = 0;
+              let weightSum = 0;
+              for (let k = 0; k < pRanks.length; k += 1) {
+                const r = pRanks[k];
+                if (this.cuePhaseRankEpoch[r] !== epoch) continue;
+                if (this.cueAmpByRank[r] < threshold) continue;
+                const weight = pAmps[k];
+                if (weight < threshold) continue;
+                const delta = pVals[k] - this.cuePhaseByRank[r];
+                sx += weight * Math.cos(delta);
+                sy += weight * Math.sin(delta);
+                weightSum += weight;
+              }
+              if (weightSum > 0) {
+                const op = Math.hypot(sx, sy) / weightSum;
+                phaseScore = op > 1 ? 1 : op;
+              }
+            }
+          } else {
+            phaseScore = this.scorePhaseNonStdFallback(
+              this.slotTraces[slot]!,
+              query,
+              coRotating,
+              phaseTermUsable,
+              cuePhasesByPrimeFallback,
+              cueAmpByPrimeFallback,
+              cueFreqByPrimeFallback
+            );
+          }
+        }
+      }
+
+      const weighted = smfW * smfScore + ovW * overlapScore + phW * phaseScore;
+      const finalScore = requireFinite(safeDivide(weighted, weightTotal, 0), 'compact-recall.score');
+
+      if (useTopK) {
+        if (topCount < kCap || finalScore > minTopScore) {
+          let pos = topCount < kCap ? topCount : kCap - 1;
+          if (topCount < kCap) topCount += 1;
+          while (pos > 0 && finalScore > topScores![pos - 1]) {
+            topScores![pos] = topScores![pos - 1];
+            topSlots![pos] = topSlots![pos - 1];
+            topSmf![pos] = topSmf![pos - 1];
+            topOv![pos] = topOv![pos - 1];
+            topPh![pos] = topPh![pos - 1];
+            pos -= 1;
+          }
+          topScores![pos] = finalScore;
+          topSlots![pos] = slot;
+          topSmf![pos] = smfScore;
+          topOv![pos] = overlapScore;
+          topPh![pos] = phaseScore;
+          minTopScore = topScores![topCount - 1];
+        }
+      } else {
+        const trace = this.slotTraces[slot]!;
+        scored[c] = {
+          trace,
+          score: finalScore,
+          smfScore,
+          overlapScore,
+          holographicScore: phaseScore,
+          consolidated: trace.consolidated
+        };
+      }
+    }
+
+    if (useTopK) {
+      const topOut = new Array<RecallResultLike<CompactTrace>>(topCount);
+      for (let i = 0; i < topCount; i += 1) {
+        const trace = this.slotTraces[topSlots![i]]!;
+        topOut[i] = {
+          trace,
+          score: topScores![i],
+          smfScore: topSmf![i],
+          overlapScore: topOv![i],
+          holographicScore: topPh![i],
+          consolidated: trace.consolidated
+        };
+      }
+      return { scored: topOut, prefilterCount };
     }
 
     return { scored, prefilterCount };
+  }
+
+  private scorePhaseNonStdFallback(
+    trace: CompactTrace,
+    query: RecallQuery,
+    coRotating: boolean,
+    phaseTermUsable: boolean,
+    cuePhasesIn?: Map<number, number>,
+    cueAmpsIn?: Map<number, number>,
+    cueFreqsIn?: Map<number, number>
+  ): number {
+    let cuePhasesByPrime = cuePhasesIn;
+    let cueAmpByPrime = cueAmpsIn;
+    if (cuePhasesByPrime === undefined || cueAmpByPrime === undefined) {
+      cuePhasesByPrime = new Map();
+      cueAmpByPrime = new Map();
+      const primes = query.primes ?? [];
+      const phases = query.phases ?? [];
+      for (let i = 0; i < primes.length; i += 1) {
+        const ph = phases[i];
+        if (ph === undefined || !Number.isFinite(ph)) continue;
+        cuePhasesByPrime.set(primes[i], ph);
+        cueAmpByPrime.set(primes[i], query.amplitudes?.[i] ?? 1);
+      }
+    }
+    const traceAmpByPrime = new Map<number, number>();
+    for (let i = 0; i < trace.primes.length; i += 1) {
+      traceAmpByPrime.set(trace.primes[i], trace.amplitudes[i]);
+    }
+    const tracePhaseByPrime = new Map<number, number>();
+    for (let i = 0; i < trace.phasePrimes.length; i += 1) {
+      tracePhaseByPrime.set(trace.phasePrimes[i], trace.phases[i]);
+    }
+    if (coRotating) {
+      if (!phaseTermUsable) return 0;
+      let cueFreqByPrime = cueFreqsIn;
+      if (cueFreqByPrime === undefined) {
+        cueFreqByPrime = new Map();
+        const primes = query.primes ?? [];
+        const freqs = query.phaseFrequencies ?? [];
+        for (let i = 0; i < primes.length; i += 1) {
+          const f = freqs[i];
+          if (f !== undefined && Number.isFinite(f)) cueFreqByPrime.set(primes[i], f);
+        }
+      }
+      const traceFreqByPrime = new Map<number, number>();
+      const freqs = trace.phaseFrequencies;
+      if (freqs !== undefined) {
+        for (let i = 0; i < trace.phasePrimes.length && i < freqs.length; i += 1) {
+          if (Number.isFinite(freqs[i])) traceFreqByPrime.set(trace.phasePrimes[i], freqs[i]);
+        }
+      }
+      return this.phaseOrderParameterCoRotating(
+        cuePhasesByPrime,
+        cueAmpByPrime,
+        cueFreqByPrime,
+        query.simTime!,
+        tracePhaseByPrime,
+        traceAmpByPrime,
+        traceFreqByPrime,
+        trace.storedSimTime
+      );
+    }
+    return this.phaseOrderParameter(cuePhasesByPrime, cueAmpByPrime, tracePhaseByPrime, traceAmpByPrime);
   }
 
   get(id: string): CompactTrace | undefined {
@@ -978,13 +1494,32 @@ export class CompactMemoryBank implements MemoryBank {
 
   clear(): void {
     this.traces.clear();
-    this.index.clear();
-    // P11: grade-evidence extras describe dead traces — dropping them with
-    // the traces keeps the map bounded across resets.
     this.utilityExtras.clear();
-    // Sketch centering state describes the population too: keeping the old
-    // sum would compute the mean against ghost traces, and the cache would
-    // hold vectors for ids that no longer exist.
+    this.nextSlot = 0;
+    this.freeSlots.length = 0;
+    this.traceIdToSlot.clear();
+    this.slotTraces.fill(null);
+    this.slotPrimeMasks.fill(0);
+    this.slotNorm.fill(0);
+    this.slotInlineNzCount.fill(0);
+    this.flatNzRanks8.fill(0);
+    this.flatNzAmps8.fill(0);
+    this.slotNzRanks.fill(null);
+    this.slotNzPrimes.fill(null);
+    this.slotNzAmps.fill(null);
+    this.slotUnitSmf.fill(null);
+    this.flatUnitSmf128.fill(0);
+    this.slotHasUnit128.fill(0);
+    this.slotPhaseRanks.fill(null);
+    this.slotPhasePrimes.fill(null);
+    this.slotPhases.fill(null);
+    this.slotPhaseAmps.fill(null);
+    this.slotPhaseFreqs.fill(null);
+    this.slotHasNonStdPrime.fill(0);
+    this.primeSlots.clear();
+    this.primeSlotPos.clear();
+    this.seenSlotEpoch.fill(0);
+    this.candidateScratch.fill(0);
     this.sketchSum = null;
     this.sketchCount = 0;
     this.meanSnapshot = null;
@@ -1048,6 +1583,10 @@ export class CompactMemoryBank implements MemoryBank {
     this.utilityExtras.set(traceId, Math.max(0, current + amount));
   }
 
+  utilityExtraOf(traceId: string): number {
+    return this.utilityExtras.get(traceId) ?? 0;
+  }
+
   stats(): {
     traceCount: number;
     capacity: number;
@@ -1066,77 +1605,282 @@ export class CompactMemoryBank implements MemoryBank {
     };
   }
 
-  // ── internals ─────────────────────────────────────────────────────────────
+  // ── internals (Phase 5A SoA + 256-bit Bitmask Management) ────────────────
+
+  private allocateSlot(): number {
+    if (this.freeSlots.length > 0) {
+      return this.freeSlots.pop()!;
+    }
+    if (this.nextSlot >= this.slotCapacity) {
+      const nextCap = this.slotCapacity * 2;
+      const masks = new Uint32Array(nextCap * 8);
+      masks.set(this.slotPrimeMasks);
+      this.slotPrimeMasks = masks;
+
+      const norms = new Float64Array(nextCap);
+      norms.set(this.slotNorm);
+      this.slotNorm = norms;
+
+      const inlineCnt = new Uint8Array(nextCap);
+      inlineCnt.set(this.slotInlineNzCount);
+      this.slotInlineNzCount = inlineCnt;
+
+      const ranks8 = new Int16Array(nextCap * 8);
+      ranks8.set(this.flatNzRanks8);
+      this.flatNzRanks8 = ranks8;
+
+      const amps8 = new Float64Array(nextCap * 8);
+      amps8.set(this.flatNzAmps8);
+      this.flatNzAmps8 = amps8;
+
+      const nonStd = new Uint8Array(nextCap);
+      nonStd.set(this.slotHasNonStdPrime);
+      this.slotHasNonStdPrime = nonStd;
+
+      const seen = new Uint32Array(nextCap);
+      seen.set(this.seenSlotEpoch);
+      this.seenSlotEpoch = seen;
+
+      this.candidateScratch = new Int32Array(nextCap);
+
+      const flat128 = new Float64Array(nextCap * 128);
+      flat128.set(this.flatUnitSmf128);
+      this.flatUnitSmf128 = flat128;
+
+      const has128 = new Uint8Array(nextCap);
+      has128.set(this.slotHasUnit128);
+      this.slotHasUnit128 = has128;
+
+      const growArr = <T>(arr: Array<T | null>): void => {
+        arr.length = nextCap;
+        arr.fill(null, this.slotCapacity, nextCap);
+      };
+      growArr(this.slotTraces);
+      growArr(this.slotNzRanks);
+      growArr(this.slotNzPrimes);
+      growArr(this.slotNzAmps);
+      growArr(this.slotUnitSmf);
+      growArr(this.slotPhaseRanks);
+      growArr(this.slotPhasePrimes);
+      growArr(this.slotPhases);
+      growArr(this.slotPhaseAmps);
+      growArr(this.slotPhaseFreqs);
+
+      this.slotCapacity = nextCap;
+    }
+    const slot = this.nextSlot;
+    this.nextSlot += 1;
+    return slot;
+  }
 
   private indexTrace(trace: CompactTrace): void {
-    for (let i = 0; i < trace.primes.length; i++) {
-      if (trace.amplitudes[i] < this.config.indexThreshold) continue;
-      const prime = trace.primes[i];
-      let ids = this.index.get(prime);
-      if (!ids) {
-        ids = new Set();
-        this.index.set(prime, ids);
-      }
-      ids.add(trace.id);
+    const slot = this.allocateSlot();
+    this.traceIdToSlot.set(trace.id, slot);
+    this.slotTraces[slot] = trace;
+    const unitSmf = buildUnitSmf(trace.smf.rawComponents());
+    this.slotUnitSmf[slot] = unitSmf;
+    if (unitSmf !== null && unitSmf.length === 128) {
+      this.flatUnitSmf128.set(unitSmf, slot << 7);
+      this.slotHasUnit128[slot] = 1;
+    } else {
+      this.slotHasUnit128[slot] = 0;
     }
+
+    let normSq = 0;
+    const dedupAmp = new Map<number, number>();
+    for (let i = 0; i < trace.primes.length; i += 1) {
+      const amp = trace.amplitudes[i];
+      normSq += amp * amp;
+      dedupAmp.set(trace.primes[i], amp);
+    }
+    this.slotNorm[slot] = Math.sqrt(normSq);
+
+    const nzPrimesList: number[] = [];
+    const nzRanksList: number[] = [];
+    const nzAmpsList: number[] = [];
+    let m0 = 0;
+    let m1 = 0;
+    let m2 = 0;
+    let m3 = 0;
+    let m4 = 0;
+    let m5 = 0;
+    let m6 = 0;
+    let m7 = 0;
+    let hasNonStd = 0;
+    const threshold = this.config.indexThreshold;
+
+    for (const [prime, amp] of dedupAmp) {
+      const r = PRIME_TO_BIT_INDEX.get(prime);
+      if (r === undefined) hasNonStd = 1;
+      if (amp !== 0) {
+        nzPrimesList.push(prime);
+        nzRanksList.push(r ?? -1);
+        nzAmpsList.push(amp);
+      }
+      if (amp >= threshold) {
+        if (r !== undefined) {
+          const bit = 1 << (r & 31);
+          switch (r >> 5) {
+            case 0:
+              m0 |= bit;
+              break;
+            case 1:
+              m1 |= bit;
+              break;
+            case 2:
+              m2 |= bit;
+              break;
+            case 3:
+              m3 |= bit;
+              break;
+            case 4:
+              m4 |= bit;
+              break;
+            case 5:
+              m5 |= bit;
+              break;
+            case 6:
+              m6 |= bit;
+              break;
+            default:
+              m7 |= bit;
+              break;
+          }
+        }
+        let slots = this.primeSlots.get(prime);
+        let posMap = this.primeSlotPos.get(prime);
+        if (slots === undefined || posMap === undefined) {
+          slots = [];
+          posMap = new Map();
+          this.primeSlots.set(prime, slots);
+          this.primeSlotPos.set(prime, posMap);
+        }
+        posMap.set(slot, slots.length);
+        slots.push(slot);
+      }
+    }
+
+    const maskBase = slot << 3;
+    this.slotPrimeMasks[maskBase] = m0;
+    this.slotPrimeMasks[maskBase + 1] = m1;
+    this.slotPrimeMasks[maskBase + 2] = m2;
+    this.slotPrimeMasks[maskBase + 3] = m3;
+    this.slotPrimeMasks[maskBase + 4] = m4;
+    this.slotPrimeMasks[maskBase + 5] = m5;
+    this.slotPrimeMasks[maskBase + 6] = m6;
+    this.slotPrimeMasks[maskBase + 7] = m7;
+
+    if (hasNonStd === 0 && nzRanksList.length <= 8) {
+      this.slotInlineNzCount[slot] = nzRanksList.length;
+      const base8 = slot << 3;
+      for (let k = 0; k < nzRanksList.length; k += 1) {
+        this.flatNzRanks8[base8 + k] = nzRanksList[k];
+        this.flatNzAmps8[base8 + k] = nzAmpsList[k];
+      }
+      this.slotNzRanks[slot] = null;
+      this.slotNzPrimes[slot] = null;
+      this.slotNzAmps[slot] = null;
+    } else {
+      this.slotInlineNzCount[slot] = 255;
+      this.slotNzRanks[slot] = Int16Array.from(nzRanksList);
+      this.slotNzPrimes[slot] = Int32Array.from(nzPrimesList);
+      this.slotNzAmps[slot] = Float64Array.from(nzAmpsList);
+    }
+
+    if (trace.phasePrimes.length > 0) {
+      const dedupPhase = new Map<number, { phase: number; freq: number }>();
+      const freqs = trace.phaseFrequencies;
+      for (let i = 0; i < trace.phasePrimes.length; i += 1) {
+        const p = trace.phasePrimes[i];
+        const f = freqs !== undefined && i < freqs.length && Number.isFinite(freqs[i]) ? freqs[i] : NaN;
+        dedupPhase.set(p, { phase: trace.phases[i], freq: f });
+      }
+      const pCount = dedupPhase.size;
+      const pRanks = new Int16Array(pCount);
+      const pPrimes = new Int32Array(pCount);
+      const pVals = new Float64Array(pCount);
+      const pAmps = new Float64Array(pCount);
+      const pFreqs = freqs !== undefined ? new Float64Array(pCount) : null;
+      let idx = 0;
+      for (const [p, entry] of dedupPhase) {
+        const r = PRIME_TO_BIT_INDEX.get(p);
+        if (r === undefined) hasNonStd = 1;
+        pRanks[idx] = r ?? -1;
+        pPrimes[idx] = p;
+        pVals[idx] = entry.phase;
+        pAmps[idx] = dedupAmp.get(p) ?? 0;
+        if (pFreqs !== null) pFreqs[idx] = entry.freq;
+        idx += 1;
+      }
+      this.slotPhaseRanks[slot] = pRanks;
+      this.slotPhasePrimes[slot] = pPrimes;
+      this.slotPhases[slot] = pVals;
+      this.slotPhaseAmps[slot] = pAmps;
+      this.slotPhaseFreqs[slot] = pFreqs;
+    } else {
+      this.slotPhaseRanks[slot] = null;
+      this.slotPhasePrimes[slot] = null;
+      this.slotPhases[slot] = null;
+      this.slotPhaseAmps[slot] = null;
+      this.slotPhaseFreqs[slot] = null;
+    }
+
+    this.slotHasNonStdPrime[slot] = hasNonStd;
   }
 
   private removeTrace(id: string): void {
     const trace = this.traces.get(id);
     if (!trace) return;
-    for (const prime of trace.primes) {
-      const ids = this.index.get(prime);
-      if (ids) {
-        ids.delete(id);
-        if (ids.size === 0) this.index.delete(prime);
+    const slot = this.traceIdToSlot.get(id);
+    if (slot !== undefined) {
+      for (let i = 0; i < trace.primes.length; i += 1) {
+        const prime = trace.primes[i];
+        const posMap = this.primeSlotPos.get(prime);
+        if (posMap === undefined) continue;
+        const pos = posMap.get(slot);
+        if (pos === undefined) continue;
+        const slots = this.primeSlots.get(prime)!;
+        const lastSlot = slots.pop()!;
+        posMap.delete(slot);
+        if (pos < slots.length) {
+          slots[pos] = lastSlot;
+          posMap.set(lastSlot, pos);
+        }
+        if (slots.length === 0) {
+          this.primeSlots.delete(prime);
+          this.primeSlotPos.delete(prime);
+        }
       }
+      const maskBase = slot << 3;
+      this.slotPrimeMasks[maskBase] = 0;
+      this.slotPrimeMasks[maskBase + 1] = 0;
+      this.slotPrimeMasks[maskBase + 2] = 0;
+      this.slotPrimeMasks[maskBase + 3] = 0;
+      this.slotPrimeMasks[maskBase + 4] = 0;
+      this.slotPrimeMasks[maskBase + 5] = 0;
+      this.slotPrimeMasks[maskBase + 6] = 0;
+      this.slotPrimeMasks[maskBase + 7] = 0;
+      this.slotTraces[slot] = null;
+      this.slotNorm[slot] = 0;
+      this.slotInlineNzCount[slot] = 0;
+      this.slotNzRanks[slot] = null;
+      this.slotNzPrimes[slot] = null;
+      this.slotNzAmps[slot] = null;
+      this.slotUnitSmf[slot] = null;
+      this.slotHasUnit128[slot] = 0;
+      this.slotPhaseRanks[slot] = null;
+      this.slotPhasePrimes[slot] = null;
+      this.slotPhases[slot] = null;
+      this.slotPhaseAmps[slot] = null;
+      this.slotPhaseFreqs[slot] = null;
+      this.slotHasNonStdPrime[slot] = 0;
+      this.traceIdToSlot.delete(id);
+      this.freeSlots.push(slot);
     }
-    const removed = this.traces.get(id);
-    if (removed !== undefined) this.noteSketch(removed.smf, -1);
+    this.noteSketch(trace.smf, -1);
     this.centeredCache.delete(id);
     this.utilityExtras.delete(id);
     this.traces.delete(id);
-  }
-
-  private candidatesFor(cuePrimes: readonly number[] | undefined): CompactTrace[] {
-    if (cuePrimes === undefined || cuePrimes.length === 0) {
-      return [...this.traces.values()];
-    }
-    const ids = new Set<string>();
-    for (const prime of cuePrimes) {
-      const matches = this.index.get(prime);
-      if (matches) {
-        for (const id of matches) ids.add(id);
-      }
-    }
-    const candidates: CompactTrace[] = [];
-    for (const id of ids) {
-      const trace = this.traces.get(id);
-      if (trace) candidates.push(trace);
-    }
-    return candidates;
-  }
-
-  /**
-   * Normalized overlap between the cue's primes and the trace's stored
-   * excitation: Σ over cue primes of trace amplitude, divided by the trace's
-   * amplitude norm (so traces excited on exactly the cue score ~1).
-   *
-   * `traceAmpByPrime` and `traceNormSq` are precomputed once per candidate
-   * by the recall loop and shared with the phase term.
-   */
-  private amplitudeOverlap(
-    cuePrimes: readonly number[],
-    traceAmpByPrime: Map<number, number>,
-    traceNormSq: number
-  ): number {
-    if (cuePrimes.length === 0) return 0;
-    let dot = 0;
-    for (const prime of cuePrimes) {
-      dot += traceAmpByPrime.get(prime) ?? 0;
-    }
-    if (traceNormSq <= 0) return 0;
-    return Math.min(1, dot / (Math.sqrt(cuePrimes.length) * Math.sqrt(traceNormSq)));
   }
 
   /**

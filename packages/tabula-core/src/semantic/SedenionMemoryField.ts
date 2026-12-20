@@ -352,15 +352,50 @@ export class SedenionMemoryField {
   }
 
   /**
+   * Direct read-only view of the underlying `Float64Array` components (Phase 5A:
+   * avoids allocating fresh JS `number[]` copies inside hot cosine loops).
+   */
+  rawComponents(): Float64Array {
+    return this.s;
+  }
+
+  /**
    * Cosine similarity with another field, in [-1, 1]; 0 if either is zero.
    *
-   * Computed with the overflow/underflow-guarded `stableCosineSimilarity`:
-   * both vectors are scaled by their max |component| first, so huge finite
-   * components (e.g. 1e200) cannot overflow the dot product to Infinity/NaN
-   * and tiny components cannot underflow it to 0.
+   * Computed with the overflow/underflow-guarded scaling directly over the
+   * contiguous `Float64Array` buffers without intermediate `toArray()` copies.
    */
   coherenceWith(other: SedenionMemoryField): number {
-    const value = stableCosineSimilarity(this.toArray(), other.toArray());
+    const a = this.s;
+    const b = other.s;
+    if (a.length !== b.length) {
+      const value = stableCosineSimilarity(this.toArray(), other.toArray());
+      return requireFinite(clampRange(value, -1, 1), 'SMF.coherenceWith');
+    }
+    const n = a.length;
+    let maxA = 0;
+    let maxB = 0;
+    for (let i = 0; i < n; i++) {
+      const va = Math.abs(a[i]);
+      const vb = Math.abs(b[i]);
+      if (va > maxA) maxA = va;
+      if (vb > maxB) maxB = vb;
+    }
+    if (maxA === 0 || maxB === 0) return 0;
+    const invA = 1 / maxA;
+    const invB = 1 / maxB;
+    let dot = 0;
+    let normA = 0;
+    let normB = 0;
+    for (let i = 0; i < n; i++) {
+      const sa = a[i] * invA;
+      const sb = b[i] * invB;
+      dot += sa * sb;
+      normA += sa * sa;
+      normB += sb * sb;
+    }
+    const denom = Math.sqrt(normA) * Math.sqrt(normB);
+    const value = denom > 0 ? dot / denom : 0;
     return requireFinite(clampRange(value, -1, 1), 'SMF.coherenceWith');
   }
 

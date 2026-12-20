@@ -310,11 +310,11 @@ export class HolographicMemory {
     const count = Math.min(primes.length, amplitudes.length);
 
     for (let i = 0; i < count; i++) {
-      const slot = this.primeToSlot.get(primes[i]);
-      if (slot === undefined) continue;
-
       const amplitude = amplitudes[i];
       if (!Number.isFinite(amplitude) || amplitude === 0) continue;
+
+      const slot = this.primeToSlot.get(primes[i]);
+      if (slot === undefined) continue;
       const phase = phases && Number.isFinite(phases[i]) ? phases[i] : 0;
 
       // aᵢ = amplitude·e^{iφᵢ}
@@ -470,11 +470,38 @@ export class HolographicMemory {
    * reintroduced silently.
    */
   evolve(dt = 0.016): HoloEvolution {
+    const step = this.evolveCore(dt);
+    return {
+      ...step,
+      entropy: this.entropy()
+    };
+  }
+
+  /**
+   * Phase 5B: Evolve the holographic field without materializing the intensity
+   * Shannon-entropy readout when callers (like `SemanticObserver.tick`) only
+   * advance the field state and check the dissipation invariant.
+   */
+  evolveWithoutEntropy(dt = 0.016): void {
+    this.evolveCore(dt);
+  }
+
+  private evolveCore(dt: number): Omit<HoloEvolution, 'entropy'> {
     if (!Number.isFinite(dt) || dt <= 0) {
       throw new Error(`HolographicMemory.evolve requires a positive finite dt, got ${String(dt)}`);
     }
 
     const energyBefore = this.energy();
+    if (energyBefore === 0) {
+      const zeroFactor = this.lambda > 0 ? Math.exp(-this.lambda * dt) : 1;
+      return {
+        lambda: requireFinite(this.lambda, 'HolographicMemory.evolve lambda'),
+        energyBefore: 0,
+        energyAfter: 0,
+        minDamping: requireFinite(zeroFactor, 'minDamping'),
+        maxDamping: requireFinite(zeroFactor, 'maxDamping')
+      };
+    }
 
     // Unitary rotation (|e^{iθ}| = 1, so per-cell modulus is preserved).
     const theta = this.omega * dt;
@@ -500,10 +527,15 @@ export class HolographicMemory {
     let maxDamping = this.lambda > 0 ? 0 : 1;
 
     if (this.lambda > 0) {
+      const negLambdaDt = -this.lambda * dt;
+      const invMax = maxIntensity > 0 ? 1 / maxIntensity : 0;
+      const kappa = this.kappa;
       for (let n = 0; n < this.N; n++) {
         const intensity = this.re[n] * this.re[n] + this.im[n] * this.im[n];
-        const u = clampRange(safeDivide(intensity, maxIntensity, 0), 0, 1);
-        const factor = Math.exp(-this.lambda * dt * (1 + this.kappa * u));
+        let u = intensity * invMax;
+        if (u < 0) u = 0;
+        else if (u > 1) u = 1;
+        const factor = Math.exp(negLambdaDt * (1 + kappa * u));
         if (factor < minDamping) minDamping = factor;
         if (factor > maxDamping) maxDamping = factor;
         this.re[n] *= factor;
@@ -526,8 +558,7 @@ export class HolographicMemory {
       energyBefore,
       energyAfter,
       minDamping: requireFinite(minDamping, 'minDamping'),
-      maxDamping: requireFinite(maxDamping, 'maxDamping'),
-      entropy: this.entropy()
+      maxDamping: requireFinite(maxDamping, 'maxDamping')
     };
   }
 
@@ -594,16 +625,34 @@ export class HolographicMemory {
   }
 
   clone(): HolographicMemory {
-    const copy = new HolographicMemory({
-      gridSize: this.N,
-      primes: this.primeList,
-      lambda: this.lambda,
-      intensityDamping: this.kappa,
-      omega: this.omega
-    });
-    copy.re.set(this.re);
-    copy.im.set(this.im);
-    return copy;
+    // Phase 5B: Share immutable basis tables, prime list, wavenumbers, and
+    // slot lookup directly without re-running primeRankTable trial-division
+    // on every tick's atomicity & drift clones.
+    const copy = Object.create(HolographicMemory.prototype) as {
+      N: number;
+      primeList: number[];
+      wavenumbers: number[];
+      primeToSlot: Map<number, number>;
+      lambda: number;
+      kappa: number;
+      omega: number;
+      re: Float64Array;
+      im: Float64Array;
+      basisCos: Float64Array;
+      basisSin: Float64Array;
+    };
+    copy.N = this.N;
+    copy.primeList = this.primeList;
+    copy.wavenumbers = this.wavenumbers;
+    copy.primeToSlot = this.primeToSlot;
+    copy.lambda = this.lambda;
+    copy.kappa = this.kappa;
+    copy.omega = this.omega;
+    copy.re = new Float64Array(this.re);
+    copy.im = new Float64Array(this.im);
+    copy.basisCos = this.basisCos;
+    copy.basisSin = this.basisSin;
+    return copy as unknown as HolographicMemory;
   }
 
   toJSON(): HolographicSnapshot {

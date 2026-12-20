@@ -9,6 +9,7 @@
  * persistTimer, dirtySince, bootstrapImportedMeta) lives on TeacherAgentCore.
  */
 import { TeacherAgentCore, type Constructor, type CrossFacultyApi } from './base';
+import type { SerializedTrace, TraceLike } from '@primorial/tabula-core';
 import {
   FSRS_INITIAL_STABILITY,
   FSRS_INITIAL_DIFFICULTY
@@ -75,8 +76,158 @@ function grownWordEntries(value: unknown): Array<{ word: string; primes: number[
   return out;
 }
 
+interface PersistedTraceStamp {
+  lastAccessAt: number;
+  accessCount: number;
+  strength: number;
+  consolidated: boolean;
+  smfEntropy: number;
+  utilityExtra: number;
+}
+
+interface PersistedWordStamp {
+  definition: string;
+  example: string;
+  traceId: string | null;
+  taughtAt: number | null;
+  lastAskedAt: number | null;
+  lastGrade: 'correct' | 'wrong' | null;
+  successes: number;
+  failures: number;
+  stability: number;
+  difficulty: number;
+  dueAt: number | null;
+  lastIntervalDays: number | null;
+  shLen: number;
+  shLastAt: number;
+  shLastStr: number;
+  rhLen: number;
+  rhLast: string;
+}
+
+const LEARNING_STATE_KEY_ORDER: readonly string[] = [
+  'vocabularyScheme',
+  'compositionWeights',
+  'compositionWeightMeta',
+  'behaviorOutcomeAt',
+  'calibration',
+  'behaviorWeights',
+  'behaviorOutcomes',
+  'goalHistory',
+  'exposureCounts',
+  'encounterCounts',
+  'drillFailures',
+  'goalStalls',
+  'graderTrust',
+  'curriculumCursors',
+  'grownWords',
+  'producedCues',
+  'cueConfidence',
+  'relations',
+  'hypothesisEdges',
+  'compiledRules',
+  'answerGrades',
+  'edgeConfidence',
+  'edgeSources',
+  'negations',
+  'resolvedSweepConflicts',
+  'rewriteRules',
+  'rewriteDenials',
+  'ruleResolutions',
+  'rewriteRuleStats',
+  'authoredAnswers',
+  'bootstrapImportedMeta',
+  'graderReliability'
+];
+
+function stampTrace(
+  trace: Pick<TraceLike, 'lastAccessAt' | 'accessCount' | 'strength' | 'consolidated' | 'smfEntropy'>,
+  utilityExtra: number
+): PersistedTraceStamp {
+  return {
+    lastAccessAt: trace.lastAccessAt,
+    accessCount: trace.accessCount,
+    strength: trace.strength,
+    consolidated: trace.consolidated,
+    smfEntropy: trace.smfEntropy,
+    utilityExtra
+  };
+}
+
+function sameTraceStamp(a: PersistedTraceStamp | undefined, b: PersistedTraceStamp): boolean {
+  if (a === undefined) return false;
+  return (
+    a.lastAccessAt === b.lastAccessAt &&
+    a.accessCount === b.accessCount &&
+    a.strength === b.strength &&
+    a.consolidated === b.consolidated &&
+    a.smfEntropy === b.smfEntropy &&
+    a.utilityExtra === b.utilityExtra
+  );
+}
+
+function stampWord(state: WordState): PersistedWordStamp {
+  const shLen = state.strengthHistory.length;
+  const shLast = shLen > 0 ? state.strengthHistory[shLen - 1] : undefined;
+  const rhLen = state.reviewHistory.length;
+  const rhLast = rhLen > 0 ? state.reviewHistory[rhLen - 1] : '';
+  return {
+    definition: state.word.definition,
+    example: state.word.example,
+    traceId: state.traceId,
+    taughtAt: state.taughtAt,
+    lastAskedAt: state.lastAskedAt,
+    lastGrade: state.lastGrade,
+    successes: state.successes,
+    failures: state.failures,
+    stability: state.stability,
+    difficulty: state.difficulty,
+    dueAt: state.dueAt,
+    lastIntervalDays: state.lastIntervalDays,
+    shLen,
+    shLastAt: shLast?.at ?? -1,
+    shLastStr: shLast?.strength ?? -1,
+    rhLen,
+    rhLast
+  };
+}
+
+function sameWordStamp(a: PersistedWordStamp | undefined, b: PersistedWordStamp): boolean {
+  if (a === undefined) return false;
+  return (
+    a.definition === b.definition &&
+    a.example === b.example &&
+    a.traceId === b.traceId &&
+    a.taughtAt === b.taughtAt &&
+    a.lastAskedAt === b.lastAskedAt &&
+    a.lastGrade === b.lastGrade &&
+    a.successes === b.successes &&
+    a.failures === b.failures &&
+    a.stability === b.stability &&
+    a.difficulty === b.difficulty &&
+    a.dueAt === b.dueAt &&
+    a.lastIntervalDays === b.lastIntervalDays &&
+    a.shLen === b.shLen &&
+    a.shLastAt === b.shLastAt &&
+    a.shLastStr === b.shLastStr &&
+    a.rhLen === b.rhLen &&
+    a.rhLast === b.rhLast
+  );
+}
+
 export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & CrossFacultyApi>>(Base: TBase) {
   return class PersistenceFaculty extends Base {
+    private persistedTraceStamps: Map<string, PersistedTraceStamp> | null = null;
+    private persistedWordStamps: Map<string, PersistedWordStamp> | null = null;
+    private persistedRelationsSync: {
+      epoch: number;
+      relLen: number;
+      hypLen: number;
+      confSize: number;
+      srcSize: number;
+      negLen: number;
+      grownSize: number;
+    } | null = null;
 
     /**
      * Restore the observer's learning record from persistence: memory traces
@@ -195,6 +346,75 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
         }
       } catch (error) {
         console.warn('learning-state restore failed — starting fresh for the deliberative layers', error);
+      }
+
+      // Phase 4A: Seed incremental baseline stamps from what was actually on
+      // disk BEFORE `applyRetention(Date.now())` runs, so only traces/words
+      // mutated by retention decay (or stale entries needing deletion) are
+      // written on the post-boot save.
+      if (
+        typeof this.persistence.upsertTraces === 'function' &&
+        typeof this.persistence.upsertWordStates === 'function'
+      ) {
+        const tStamps = new Map<string, PersistedTraceStamp>();
+        for (const data of traces) {
+          const live = bank.get(data.id);
+          if (live !== undefined && !staleTraceIds.has(data.id)) {
+            tStamps.set(data.id, stampTrace(live, bank.utilityExtraOf?.(data.id) ?? data.utilityExtra ?? 0));
+          } else {
+            // Stale / unrestored row still exists on disk — sentinel triggers deletion on next flush.
+            tStamps.set(data.id, {
+              lastAccessAt: -1,
+              accessCount: -1,
+              strength: -1,
+              consolidated: false,
+              smfEntropy: -1,
+              utilityExtra: -1
+            });
+          }
+        }
+        const wStamps = new Map<string, PersistedWordStamp>();
+        if (states !== null) {
+          for (const diskState of states) {
+            const wordKey = diskState.word?.word;
+            if (typeof wordKey !== 'string') continue;
+            const current = this.states.get(wordKey);
+            if (current !== undefined && isTouchedWordState(current)) {
+              const diskStamp = stampWord(diskState);
+              const liveStamp = stampWord(current);
+              if (sameWordStamp(diskStamp, liveStamp)) {
+                wStamps.set(wordKey, liveStamp);
+              }
+            } else {
+              wStamps.set(wordKey, {
+                definition: '',
+                example: '',
+                traceId: '__stale__',
+                taughtAt: -1,
+                lastAskedAt: -1,
+                lastGrade: null,
+                successes: -1,
+                failures: -1,
+                stability: -1,
+                difficulty: -1,
+                dueAt: -1,
+                lastIntervalDays: -1,
+                shLen: -1,
+                shLastAt: -1,
+                shLastStr: -1,
+                rhLen: -1,
+                rhLast: ''
+              });
+            }
+          }
+        }
+        this.persistedTraceStamps = tStamps;
+        this.persistedWordStamps = wStamps;
+        this.persistedRelationsSync = null;
+      } else {
+        this.persistedTraceStamps = null;
+        this.persistedWordStamps = null;
+        this.persistedRelationsSync = null;
       }
 
       // P9 wall-clock forgetting: strength is the MODEL's retention prediction
@@ -535,15 +755,26 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
       if (this.persistence === null) return;
       try {
         const bank = this.session.observer.getMemoryBank();
-        const traces = [];
         const now = Date.now();
+        const liveTraceOrder: TraceLike[] = [];
+        const liveTraceIds = new Set<string>();
+        const pushLiveTrace = (trace: TraceLike | undefined): void => {
+          if (trace === undefined || liveTraceIds.has(trace.id)) return;
+          liveTraceIds.add(trace.id);
+          liveTraceOrder.push(trace);
+        };
+
         for (const state of this.states.values()) {
           if (state.traceId === null) continue;
-          const data = bank.serializeTrace(state.traceId);
-          if (data !== null) {
-            traces.push(data);
-            state.strengthHistory.push({ at: now, strength: data.strength });
-            while (state.strengthHistory.length > 100) state.strengthHistory.shift();
+          const liveTrace = bank.get(state.traceId);
+          if (liveTrace !== undefined) {
+            pushLiveTrace(liveTrace);
+            const hist = state.strengthHistory;
+            const last = hist.length > 0 ? hist[hist.length - 1] : undefined;
+            if (last === undefined || Math.abs(last.strength - liveTrace.strength) > 1e-9) {
+              hist.push({ at: now, strength: liveTrace.strength });
+              while (hist.length > 100) hist.shift();
+            }
           }
         }
         // Conversation exchanges, memorized creative answers, gaps, BELIEFS
@@ -558,67 +789,63 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
             kind === 'belief' ||
             kind === 'goal'
           ) {
-            const data = bank.serializeTrace(trace.id);
-            if (data !== null) traces.push(data);
+            pushLiveTrace(trace);
           }
         }
-        for (const traceId of this.conversationTraceIds) {
-          const data = bank.serializeTrace(traceId);
-          if (data !== null) traces.push(data);
-        }
-        for (const traceId of this.creativeMemoryIds) {
-          const data = bank.serializeTrace(traceId);
-          if (data !== null) traces.push(data);
-        }
-        for (const traceId of this.gapTraceIds) {
-          const data = bank.serializeTrace(traceId);
-          if (data !== null) traces.push(data);
-        }
-        // THE FULL LEARNING STATE: the deliberative layers (composition
-        // weights — the tiny language model, drive weights, goal history,
-        // fade state, exposure counters) as one record — otherwise a reload
-        // resets the observer's preferences and its self-grading handover.
-        const learningState: Record<string, unknown> = {
+        for (const traceId of this.conversationTraceIds) pushLiveTrace(bank.get(traceId));
+        for (const traceId of this.creativeMemoryIds) pushLiveTrace(bank.get(traceId));
+        for (const traceId of this.gapTraceIds) pushLiveTrace(bank.get(traceId));
+
+        const canIncremental =
+          typeof this.persistence.upsertTraces === 'function' &&
+          typeof this.persistence.upsertWordStates === 'function' &&
+          this.persistedTraceStamps !== null &&
+          this.persistedWordStamps !== null;
+
+        const relSyncNow = {
+          epoch: this.relationsMutationEpoch,
+          relLen: this.chaperoneRelations.length,
+          hypLen: this.hypothesisEdges.length,
+          confSize: this.edgeConfidence.size,
+          srcSize: this.edgeSources.size,
+          negLen: this.negations.length,
+          grownSize: this.grownWords.size
+        };
+
+        const relationsUnchanged =
+          canIncremental &&
+          typeof this.persistence.upsertLearningState === 'function' &&
+          this.persistedRelationsSync !== null &&
+          this.persistedRelationsSync.epoch === relSyncNow.epoch &&
+          this.persistedRelationsSync.relLen === relSyncNow.relLen &&
+          this.persistedRelationsSync.hypLen === relSyncNow.hypLen &&
+          this.persistedRelationsSync.confSize === relSyncNow.confSize &&
+          this.persistedRelationsSync.srcSize === relSyncNow.srcSize &&
+          this.persistedRelationsSync.negLen === relSyncNow.negLen &&
+          this.persistedRelationsSync.grownSize === relSyncNow.grownSize;
+
+        // Build deliberative learning state fields (skipping 11+ MB of static
+        // relation/grownWord maps when relationsUnchanged is true).
+        const coreLearningFields: Record<string, unknown> = {
           vocabularyScheme: BOOTSTRAP_VOCABULARY_SCHEME,
           compositionWeights: Object.fromEntries(this.compositionWeights),
-          // L3 (19.2/19.3): the decay clocks ride the same record (additive —
-          // absent on legacy records, which start their clocks at restore).
           compositionWeightMeta: Object.fromEntries(this.compositionWeightMeta),
           behaviorOutcomeAt: Object.fromEntries(this.behaviorOutcomeAt),
-          // Phase 24.3 (additive): the calibration gates' evidence.
           calibration: this.calibration.snapshot(),
           behaviorWeights: this.behaviorWeights,
           behaviorOutcomes: this.behaviorOutcomes,
           goalHistory: this.goalHistory,
-          // L2 (20.4): fadeState is GONE — λ is derived from the trust kernel,
-          // whose evidence rides the graderReliability snapshot below.
           exposureCounts: Object.fromEntries(this.exposureCounts),
           encounterCounts: Object.fromEntries(this.encounterCounts),
           drillFailures: Object.fromEntries(this.drillFailures),
-          // TASKS.md #18 (additive): stalled goals per target.
           goalStalls: Object.fromEntries(this.goalStalls),
-          // The grader check's verdicts (additive).
           graderTrust: Object.fromEntries(this.graderTrust),
-          // src/curriculum ingestion cursors (additive).
           curriculumCursors: Object.fromEntries(this.curriculumCursors),
-          // Grown words with their exact signatures (additive).
-          grownWords: this.grownWordList(),
           producedCues: [...this.producedConversationCues],
           cueConfidence: Object.fromEntries(this.cueConfidence),
-          relations: this.chaperoneRelations,
-          // M5 (22.5, additive): the standing hypothesis tier survives reloads
-          // so accumulated corroboration can promote across sessions.
-          hypothesisEdges: this.hypothesisEdges,
           compiledRules: this.compiledRules,
           answerGrades: this.answerGrades,
-          edgeConfidence: Object.fromEntries(this.edgeConfidence),
-          edgeSources: Object.fromEntries(this.edgeSources),
-          negations: this.negations,
           resolvedSweepConflicts: [...this.resolvedSweepConflicts],
-          // R5: the rewrite rules are memories — only the LEARNED ones persist
-          // (the authored decks are code; a stale persisted deck would decode
-          // against mismatched primitives). Denials and the one-shot stop
-          // ledger ride with them.
           rewriteRules: this.ruleStore
             .all()
             .filter((rule) => rule.origin !== 'authored')
@@ -645,16 +872,102 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
           bootstrapImportedMeta: this.bootstrapImportedMeta,
           graderReliability: this.reliabilityModel.snapshot()
         };
+
+        const buildFullLearningState = (): Record<string, unknown> => {
+          const full: Record<string, unknown> = {};
+          for (const key of LEARNING_STATE_KEY_ORDER) {
+            if (key === 'grownWords') full[key] = this.grownWordList();
+            else if (key === 'relations') full[key] = this.chaperoneRelations;
+            else if (key === 'hypothesisEdges') full[key] = this.hypothesisEdges;
+            else if (key === 'edgeConfidence') full[key] = Object.fromEntries(this.edgeConfidence);
+            else if (key === 'edgeSources') full[key] = Object.fromEntries(this.edgeSources);
+            else if (key === 'negations') full[key] = this.negations;
+            else full[key] = coreLearningFields[key];
+          }
+          return full;
+        };
+
+        if (!canIncremental) {
+          const traces: SerializedTrace[] = [];
+          const nextTraceStamps = new Map<string, PersistedTraceStamp>();
+          for (const liveTrace of liveTraceOrder) {
+            const data = bank.serializeTrace(liveTrace.id);
+            if (data !== null) {
+              traces.push(data);
+              nextTraceStamps.set(liveTrace.id, stampTrace(liveTrace, data.utilityExtra ?? 0));
+            }
+          }
+          const touchedWords = [...this.states.values()].filter(isTouchedWordState);
+          const nextWordStamps = new Map<string, PersistedWordStamp>();
+          for (const ws of touchedWords) nextWordStamps.set(ws.word.word, stampWord(ws));
+
+          const fullLearningState = buildFullLearningState();
+          await Promise.all([
+            this.persistence.saveWordStates(touchedWords),
+            this.persistence.saveTraces(traces),
+            this.persistence.saveLearningState(fullLearningState),
+            this.persistence.saveEpisodicMemory(this.episodic.serialize())
+          ]);
+
+          if (
+            typeof this.persistence.upsertTraces === 'function' &&
+            typeof this.persistence.upsertWordStates === 'function'
+          ) {
+            this.persistedTraceStamps = nextTraceStamps;
+            this.persistedWordStamps = nextWordStamps;
+            this.persistedRelationsSync = relSyncNow;
+          }
+          return;
+        }
+
+        // Incremental dirty-set path (Track 4A)
+        const prevTraceStamps = this.persistedTraceStamps!;
+        const nextTraceStamps = new Map<string, PersistedTraceStamp>();
+        const dirtyTraces: SerializedTrace[] = [];
+        for (const liveTrace of liveTraceOrder) {
+          const extra = bank.utilityExtraOf?.(liveTrace.id) ?? 0;
+          const stamp = stampTrace(liveTrace, extra);
+          nextTraceStamps.set(liveTrace.id, stamp);
+          if (!sameTraceStamp(prevTraceStamps.get(liveTrace.id), stamp)) {
+            const data = bank.serializeTrace(liveTrace.id);
+            if (data !== null) dirtyTraces.push(data);
+          }
+        }
+        const deletedTraceIds: string[] = [];
+        for (const oldId of prevTraceStamps.keys()) {
+          if (!nextTraceStamps.has(oldId)) deletedTraceIds.push(oldId);
+        }
+
+        const prevWordStamps = this.persistedWordStamps!;
+        const nextWordStamps = new Map<string, PersistedWordStamp>();
+        const dirtyWords: WordState[] = [];
+        for (const state of this.states.values()) {
+          if (!isTouchedWordState(state)) continue;
+          const stamp = stampWord(state);
+          nextWordStamps.set(state.word.word, stamp);
+          if (!sameWordStamp(prevWordStamps.get(state.word.word), stamp)) {
+            dirtyWords.push(state);
+          }
+        }
+        const deletedWords: string[] = [];
+        for (const oldWord of prevWordStamps.keys()) {
+          if (!nextWordStamps.has(oldWord)) deletedWords.push(oldWord);
+        }
+
+        const learningWrite = relationsUnchanged
+          ? this.persistence.upsertLearningState!(coreLearningFields, LEARNING_STATE_KEY_ORDER)
+          : this.persistence.saveLearningState(buildFullLearningState());
+
         await Promise.all([
-          // Untouched words carry nothing but constructor defaults; writing
-          // all 20k of them on every save is what made the record too slow to
-          // keep up with the learning loop.
-          this.persistence.saveWordStates([...this.states.values()].filter(isTouchedWordState)),
-          this.persistence.saveTraces(traces),
-          this.persistence.saveLearningState(learningState),
-          // The episodic journal (salient facts, bounded by its own policy).
+          this.persistence.upsertWordStates!(dirtyWords, deletedWords),
+          this.persistence.upsertTraces!(dirtyTraces, deletedTraceIds),
+          learningWrite,
           this.persistence.saveEpisodicMemory(this.episodic.serialize())
         ]);
+
+        this.persistedTraceStamps = nextTraceStamps;
+        this.persistedWordStamps = nextWordStamps;
+        this.persistedRelationsSync = relSyncNow;
       } catch (error) {
         console.warn('persistence save failed', error);
       }
@@ -761,6 +1074,9 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
         behaviorWeights: record.driveWeights ?? nested.behaviorWeights,
         goalHistory: record.goalHistory ?? nested.goalHistory
       });
+      this.persistedTraceStamps = null;
+      this.persistedWordStamps = null;
+      this.persistedRelationsSync = null;
       this.rebuildLearnedOperators();
       return { restored, conversations, definitions, droppedWords, stale };
     }
@@ -790,10 +1106,14 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
       const quantize = (amplitudes: readonly number[]): number[] =>
         amplitudes.map((value) => Math.max(0, Math.min(65535, Math.round(value * 65535))));
 
+      const seenTraceIds = new Set<string>();
       for (const state of this.states.values()) {
         if (state.traceId === null) continue;
         const trace = bank.serializeTrace(state.traceId);
-        if (trace !== null) traces.push({ ...trace, primes: dedupPrimes(trace.primes), amplitudes: quantize(trace.amplitudes) });
+        if (trace !== null) {
+          seenTraceIds.add(trace.id);
+          traces.push({ ...trace, primes: dedupPrimes(trace.primes), amplitudes: quantize(trace.amplitudes) });
+        }
         wordStates.push({
           word: state.word.word,
           traceId: state.traceId,
@@ -812,8 +1132,10 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
       }
       for (const trace of bank.all()) {
         if (trace.metadata?.kind !== 'conversation' && trace.metadata?.kind !== 'creative' && trace.metadata?.kind !== 'gap' && trace.metadata?.kind !== 'belief' && trace.metadata?.kind !== 'goal') continue;
+        if (seenTraceIds.has(trace.id)) continue;
         const data = bank.serializeTrace(trace.id);
-        if (data !== null && !traces.some((existing) => existing.id === data.id)) {
+        if (data !== null) {
+          seenTraceIds.add(data.id);
           traces.push({ ...data, primes: dedupPrimes(data.primes), amplitudes: quantize(data.amplitudes) });
         }
       }
@@ -850,6 +1172,159 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
         encounterCounts: Object.fromEntries(this.encounterCounts),
         drillFailures: Object.fromEntries(this.drillFailures),
         // TASKS.md #18 (additive): stalled goals per target.
+        goalStalls: Object.fromEntries(this.goalStalls),
+        graderTrust: Object.fromEntries(this.graderTrust),
+        curriculumCursors: Object.fromEntries(this.curriculumCursors),
+        grownWords: this.grownWordList(),
+        producedCues: [...this.producedConversationCues],
+        cueConfidence: Object.fromEntries(this.cueConfidence),
+        bootstrapImportedMeta: this.bootstrapImportedMeta ?? undefined,
+        graderReliability: this.reliabilityModel.snapshot()
+      };
+
+      return {
+        version: BOOTSTRAP_VERSION,
+        vocabularyScheme: BOOTSTRAP_VOCABULARY_SCHEME,
+        deck,
+        generatedAt: now,
+        encoding: 'q16' as const,
+        primeBasis: primeBasis.length > 0 ? primeBasis : undefined,
+        source: {
+          words: wordStates.map((state) => state.word),
+          conversation: this.conversationTraceIds.size > 0,
+          definitionsFilled: definitions.length > 0
+        },
+        traces,
+        wordStates,
+        definitions,
+        relations: this.chaperoneRelations.length > 0 ? this.chaperoneRelations : undefined,
+        compiledRules: this.compiledRules.length > 0 ? this.compiledRules : undefined,
+        answerGrades: this.answerGrades.length > 0 ? this.answerGrades : undefined,
+        edgeConfidence:
+          this.edgeConfidence.size > 0 ? Object.fromEntries(this.edgeConfidence) : undefined,
+        edgeSources: this.edgeSources.size > 0 ? Object.fromEntries(this.edgeSources) : undefined,
+        negations: this.negations.length > 0 ? this.negations : undefined,
+        resolvedSweepConflicts:
+          this.resolvedSweepConflicts.size > 0 ? [...this.resolvedSweepConflicts] : undefined,
+        rewriteRules:
+          this.ruleStore.all().filter((rule) => rule.origin !== 'authored').length > 0
+            ? this.ruleStore
+                .all()
+                .filter((rule) => rule.origin !== 'authored')
+                .map((rule) => ({ ...rule }))
+            : undefined,
+        rewriteDenials: this.ruleStore.allDenials().length > 0 ? this.ruleStore.allDenials() : undefined,
+        ruleResolutions: this.ruleResolutions.size > 0 ? [...this.ruleResolutions] : undefined,
+        authoredAnswers:
+          this.authoredAnswers.size > 0
+            ? [...this.authoredAnswers.entries()].map(([utterance, entry]) => ({
+                utterance,
+                traceIds: entry.traceIds,
+                at: entry.at,
+                score: typeof entry.score === 'number' ? entry.score : undefined,
+                provider: typeof entry.provider === 'string' ? entry.provider : undefined,
+                template: typeof entry.template === 'string' ? entry.template : undefined
+              }))
+            : undefined,
+        driveWeights: Object.keys(weights).length > 0 ? weights : undefined,
+        goalHistory: Object.keys(goalHistory).length > 0 ? goalHistory : undefined,
+        learningState
+      };
+    }
+
+    /**
+     * Async event-loop-yielding variant of `exportBootstrap` for server-side
+     * portable `model.json` snapshots at 50k+ traces (Phase 4A).
+     */
+    async exportBootstrapAsync(deck = 'en-20000', yieldEvery = 500): Promise<BootstrapRecord> {
+      const bank = this.session.observer.getMemoryBank();
+      const traces: BootstrapRecord['traces'] = [];
+      const wordStates: BootstrapRecord['wordStates'] = [];
+      const now = new Date().toISOString();
+
+      const firstTrace = bank.all()[0];
+      const primeBasis: number[] = firstTrace !== undefined ? [...firstTrace.primes] : [];
+      const dedupPrimes = (primes: readonly number[]): number[] =>
+        primeBasis.length > 0 && primes.length === primeBasis.length && primes.every((p, i) => p === primeBasis[i]) ? [] : [...primes];
+      const quantize = (amplitudes: readonly number[]): number[] =>
+        amplitudes.map((value) => Math.max(0, Math.min(65535, Math.round(value * 65535))));
+
+      const seenTraceIds = new Set<string>();
+      let processed = 0;
+      for (const state of this.states.values()) {
+        if (state.traceId === null) continue;
+        const trace = bank.serializeTrace(state.traceId);
+        if (trace !== null) {
+          seenTraceIds.add(trace.id);
+          traces.push({ ...trace, primes: dedupPrimes(trace.primes), amplitudes: quantize(trace.amplitudes) });
+        }
+        wordStates.push({
+          word: state.word.word,
+          traceId: state.traceId,
+          taughtAt: state.taughtAt,
+          lastAskedAt: state.lastAskedAt,
+          lastGrade: state.lastGrade,
+          successes: state.successes,
+          failures: state.failures,
+          strengthHistory: state.strengthHistory.slice(-20),
+          stability: state.stability,
+          difficulty: state.difficulty,
+          dueAt: state.dueAt,
+          lastIntervalDays: state.lastIntervalDays,
+          reviewHistory: state.reviewHistory.slice(-20)
+        });
+        processed += 1;
+        if (processed % yieldEvery === 0) {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+      }
+      for (const trace of bank.all()) {
+        if (
+          trace.metadata?.kind !== 'conversation' &&
+          trace.metadata?.kind !== 'creative' &&
+          trace.metadata?.kind !== 'gap' &&
+          trace.metadata?.kind !== 'belief' &&
+          trace.metadata?.kind !== 'goal'
+        ) {
+          continue;
+        }
+        if (seenTraceIds.has(trace.id)) continue;
+        const data = bank.serializeTrace(trace.id);
+        if (data !== null) {
+          seenTraceIds.add(data.id);
+          traces.push({ ...data, primes: dedupPrimes(data.primes), amplitudes: quantize(data.amplitudes) });
+        }
+        processed += 1;
+        if (processed % yieldEvery === 0) {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+      }
+
+      const definitions: BootstrapRecord['definitions'] = [];
+      for (const state of this.states.values()) {
+        if (state.word.definition.trim().length === 0 || state.word.example.trim().length === 0) continue;
+        definitions.push({ word: state.word.word, definition: state.word.definition, example: state.word.example });
+      }
+
+      const weights: Record<string, number> = {};
+      for (const option of Object.keys(this.behaviorWeights) as BehaviorOption[]) {
+        const value = this.behaviorWeights[option];
+        if (value !== undefined) weights[option] = value;
+      }
+      const goalHistory: Record<string, { completed: number; abandoned: number }> = {};
+      for (const [type, record] of Object.entries(this.goalHistory)) {
+        if (record.completed > 0 || record.abandoned > 0) goalHistory[type] = { ...record };
+      }
+      const learningState: BootstrapRecord['learningState'] = {
+        compositionWeights: Object.fromEntries(this.compositionWeights),
+        compositionWeightMeta: Object.fromEntries(this.compositionWeightMeta),
+        behaviorOutcomeAt: Object.fromEntries(this.behaviorOutcomeAt),
+        behaviorOutcomes: Object.fromEntries(
+          Object.entries(this.behaviorOutcomes).map(([option, record]) => [option, { ...record }])
+        ) as Record<string, { wins: number; losses: number }>,
+        exposureCounts: Object.fromEntries(this.exposureCounts),
+        encounterCounts: Object.fromEntries(this.encounterCounts),
+        drillFailures: Object.fromEntries(this.drillFailures),
         goalStalls: Object.fromEntries(this.goalStalls),
         graderTrust: Object.fromEntries(this.graderTrust),
         curriculumCursors: Object.fromEntries(this.curriculumCursors),

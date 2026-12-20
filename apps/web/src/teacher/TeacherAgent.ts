@@ -66,7 +66,7 @@ import { TokenCostModel } from './mdl';
 import { ACTIVE_DECK } from './decks';
 import { loadConversations } from './conversations';
 import { resolveReferences, extractUnknownSubject, tokenizeText, isContentWord } from './context';
-import { EpisodicMemory, EPISODIC_SPOKEN_RELEVANCE_FLOOR } from './episodic';
+import { EpisodicMemory, EPISODIC_SPOKEN_RELEVANCE_FLOOR, isEpisodicRecallQuestion } from './episodic';
 import {
   BOOTSTRAP_VERSION,
   BOOTSTRAP_MIN_SUPPORTED_VERSION,
@@ -87,12 +87,29 @@ import { CreativeMixin } from './agent/creative';
 import { PersistenceMixin } from './agent/persistence';
 import type { SoundnessStore } from './soundness';
 import { DivisorHasseLattice } from './hasseLattice';
-import { kirchhoffClosureEntropy, type KirchhoffClosureSummary } from './kirchhoffClosure';
+import {
+  computeKronSurgicalBlameWeights,
+  kirchhoffClosureEntropy,
+  type KirchhoffClosureSummary
+} from './kirchhoffClosure';
+import {
+  detectPlaquetteHolonomyConflicts,
+  type PlaquetteHolonomyConflict
+} from './plaquetteHolonomy';
+import {
+  compactRelationsByHasseSubsumption,
+  type HasseSubsumptionResult
+} from './hasseSubsumption';
+import {
+  evaluateCounterfactualSelfRevision,
+  type CounterfactualRevisionReport
+} from './selfRevision';
 import { article } from './textUtils';
 import type { Rational } from './rules/rat';
 import type { Conjecture } from './science/conjecture';
 import { unitFor, type LearnedScales, type NamedQuantity } from './science/dimensions';
 import { TAUGHT_MAGNITUDES, type BoundSource, type TaughtMagnitude } from './science/magnitudes';
+import { evaluateProofVerbalizer, expandStoredOperatorEdges, isProofVerbalizerQuery } from './proofVerbalizer';
 import {
   evaluateSciencePrompt,
   liveLearnedScales,
@@ -460,12 +477,25 @@ export class TeacherAgent extends TeacherAgentComposed {
 
     if (prior === null) return true;
     this.recordAnswerGrade(prior.utterance, prior.answer.mode, verdict, prior.answer.provenance);
-    for (const edge of prior.answer.provenance.edges) {
-      if (verdict === 'correct') {
+    const priorEdges = prior.answer.provenance.edges;
+    if (verdict === 'correct') {
+      for (const edge of priorEdges) {
         this.bumpEdge(edge.subject, edge.predicate, edge.object, +0.5);
         this.addEdgeSource(edge.subject, edge.predicate, edge.object, 'world-feedback');
         this.promoteHypothesisIfCorroborated(edge.subject, edge.predicate, edge.object);
-      } else {
+      }
+    } else if (priorEdges.length >= 2) {
+      const blameWeights = computeKronSurgicalBlameWeights(
+        priorEdges,
+        this.relations(),
+        deniedFromNegations(this.negations)
+      );
+      for (let i = 0; i < priorEdges.length; i += 1) {
+        const edge = priorEdges[i];
+        this.bumpEdge(edge.subject, edge.predicate, edge.object, -0.45 * blameWeights[i]);
+      }
+    } else {
+      for (const edge of priorEdges) {
         this.bumpEdge(edge.subject, edge.predicate, edge.object, -0.45);
       }
     }
@@ -866,24 +896,35 @@ export class TeacherAgent extends TeacherAgentComposed {
       laps.push(`${label} ${now - profileLast} ms`);
       profileLast = now;
     };
-    const resolved = isClockOrDateQuestion(utterance)
-      ? utterance.trim()
-      : resolveReferences(utterance, this.workingMemory.all(), (word) => known.has(word));
+    const isProofMetaQuery = isProofVerbalizerQuery(utterance);
+    const isEpisodicMetaQuery = isEpisodicRecallQuestion(utterance);
+    const resolved =
+      isClockOrDateQuestion(utterance) || isProofMetaQuery || isEpisodicMetaQuery
+        ? utterance.trim()
+        : resolveReferences(utterance, this.workingMemory.all(), (word) => known.has(word));
     this.workingMemory.note('user', utterance);
     // P14: the user's own words are corroborating evidence — a declarative
     // statement that expresses an existing relation ("my dog can bark")
     // adds the conversation source class to that edge. Questions and
     // negations never mine (evidenceInText gates them).
     this.noteConversationEvidence(resolved);
+    // Phase 7C: evaluate conversational episodic recall BEFORE `observeTurn`
+    // so asking "have we talked about unicorns before?" never imprints
+    // "unicorn" as a prior discussion topic!
+    const preEvaluatedEpisodicRecall = isEpisodicMetaQuery
+      ? this.episodic.answerEpisodicRecallQuestion(utterance)
+      : null;
     // EPISODIC MEMORY: this turn is observed (user facts, topic recurrence,
     // session boundaries) and the facts clearly relevant to it are retrieved
     // — tagged as remembered, gated by topic overlap. The 8-turn working
     // window above is untouched: this is the selective long-term channel.
-    const episodicTurn = this.episodic.observeTurn('user', utterance);
+    const episodicTurn = this.episodic.observeTurn('user', utterance, Date.now(), {
+      isMetaQuery: isEpisodicMetaQuery
+    });
     const remembered = this.episodic.recall(utterance, {
       sessionStarted: episodicTurn.sessionStarted
     });
-    const finish = <T extends ChatAnswer>(answer: T): ChatAnswerWithMemory => {
+    const finish = <T extends ChatAnswer>(answer: T, options?: { preservePrior?: boolean }): ChatAnswerWithMemory => {
       if (process.env.OBSERVER_PROFILE_CHAT === '1') {
         lap(`finish(${answer.mode})`);
         console.log(`[chat] "${utterance.slice(0, 40)}" ${Date.now() - profileStart} ms · ${laps.join(' · ')}`);
@@ -892,7 +933,7 @@ export class TeacherAgent extends TeacherAgentComposed {
       // what backs it — never the branch that returned it.
       const speech = readSpeech(answer);
       this.noteSpeech(speech);
-      if (answer.mode !== 'decline') {
+      if (answer.mode !== 'decline' && options?.preservePrior !== true) {
         this.lastSpokenAnswer = { utterance: resolved, answer };
       }
       return {
@@ -1059,6 +1100,73 @@ export class TeacherAgent extends TeacherAgentComposed {
           edges: []
         }
       });
+    }
+
+    // 1.25 CONVERSATIONAL EPISODIC CRT RECALL (Phase 7C): answers
+    //      "have we talked about <X> before?" and "how many turns ago did we
+    //      discuss <X>?" from structured episodic facts + the 6-prime CRT ring.
+    if (preEvaluatedEpisodicRecall !== null) {
+      this.workingMemory.note('observer', preEvaluatedEpisodicRecall.answer);
+      this.noteAnswerMode('operator');
+      return finish(
+        {
+          mode: 'operator',
+          response: preEvaluatedEpisodicRecall.answer,
+          operator: {
+            kind: 'introspection',
+            subject: preEvaluatedEpisodicRecall.topic,
+            answer: preEvaluatedEpisodicRecall.answer
+          },
+          provenance: {
+            traceIds: [],
+            edges: [],
+            operatorId: 'episodic-crt'
+          }
+        },
+        { preservePrior: true }
+      );
+    }
+
+    // 1.2 CHALKBOARD PROOF & PROVENANCE VERBALIZER (Phase 6B): deterministic
+    //     verbalization of the immediately preceding derivation / relation
+    //     provenance / conjecture falsifier, or inspection of active rules.
+    //     Preserves `lastSpokenAnswer` so follow-up world feedback still
+    //     credits the substantive claim rather than the explanation turn.
+    if (isProofMetaQuery) {
+      const verbalized = evaluateProofVerbalizer(utterance, {
+        prior: this.lastSpokenAnswer,
+        ruleStore: this.ruleStore,
+        compiledRules: this.compiledRules,
+        relations: this.relations()
+      });
+      if (verbalized !== null) {
+        this.workingMemory.note('observer', verbalized.response);
+        if (verbalized.abstained) {
+          this.noteAnswerMode('ask');
+          return finish(
+            {
+              mode: 'ask',
+              response: verbalized.response,
+              provenance: EMPTY_PROVENANCE
+            },
+            { preservePrior: true }
+          );
+        }
+        this.noteAnswerMode('operator');
+        return finish(
+          {
+            mode: 'operator',
+            response: verbalized.response,
+            operator: {
+              kind: 'introspection',
+              subject: verbalized.subject,
+              answer: verbalized.response
+            },
+            provenance: verbalized.provenance
+          },
+          { preservePrior: true }
+        );
+      }
     }
 
     // 1.5 NEGATION STATEMENTS (P8): "golf is not a bird" TEACHES a
@@ -1406,7 +1514,12 @@ export class TeacherAgent extends TeacherAgentComposed {
         operator,
         provenance: {
           traceIds: [],
-          edges: operatorEdges(operator),
+          edges: expandStoredOperatorEdges(
+            operator,
+            this.relations(),
+            deniedFromNegations(this.negations),
+            operatorEdges(operator)
+          ),
           operatorId: operator.kind
         }
       });
@@ -1812,5 +1925,100 @@ export class TeacherAgent extends TeacherAgentComposed {
       // composition) carries its record; an ask that had no alternative does not.
       ...(arbitration !== null && arbitration.chosen === 'ask' ? { arbitration } : {})
     });
+  }
+
+  // ── Phase 8: Plaquette Holonomy, Hasse-LCA MDL Compaction & Self-Revision ──
+
+  /** Detect signed `-1` 3..6-cycle plaquette holonomy contradictions on the live graph. */
+  detectPlaquetteConflicts(): PlaquetteHolonomyConflict[] {
+    return detectPlaquetteHolonomyConflicts(this.relations(), this.negationsList());
+  }
+
+  /**
+   * Run exception-safe Hasse-LCA MDL subsumption compaction over dynamic edges,
+   * hoisting universally shared inheritable properties onto their lowest common
+   * ancestor and pruning redundant child edges.
+   */
+  runHasseSubsumptionCompaction(options?: { minChildrenToHoist?: number }): HasseSubsumptionResult {
+    const result = compactRelationsByHasseSubsumption(this.relations(), this.negationsList(), options);
+    if (result.redundantEdgesPruned === 0 && result.hoistedRules.length === 0) {
+      return result;
+    }
+
+    const surviving = new Set(
+      result.compactedRelations.map((r) => `${r.subject}\u0000${r.predicate}\u0000${r.object}`)
+    );
+    // Prune compacted dynamic child edges from `chaperoneRelations`.
+    for (let i = this.chaperoneRelations.length - 1; i >= 0; i -= 1) {
+      const r = this.chaperoneRelations[i];
+      if (!surviving.has(`${r.subject}\u0000${r.predicate}\u0000${r.object}`)) {
+        this.chaperoneRelations.splice(i, 1);
+      }
+    }
+    // Insert hoisted ancestor edges + record pooled corroborating sourceClasses.
+    for (const rule of result.hoistedRules) {
+      const hoisted = result.compactedRelations.find(
+        (r) => r.subject === rule.ancestor && r.predicate === rule.predicate && r.object === rule.object
+      );
+      if (hoisted === undefined) continue;
+      for (const cls of hoisted.sourceClasses ?? []) {
+        this.addEdgeSource(hoisted.subject, hoisted.predicate, hoisted.object, cls);
+      }
+      const exists = this.chaperoneRelations.some(
+        (r) => r.subject === hoisted.subject && r.predicate === hoisted.predicate && r.object === hoisted.object
+      );
+      if (!exists) {
+        this.chaperoneRelations.push({ ...hoisted, tier: 'asserted' });
+      }
+    }
+    this.invalidateRelations();
+    this.maybePersist();
+    return result;
+  }
+
+  /**
+   * Run second-order counterfactual belief revision: quarantine single-source
+   * non-foundational edges whose removal simultaneously resolves `>= 2` active
+   * conflicts AND strictly lowers consistent-subgraph Kirchhoff closure entropy,
+   * demoting them to `hypothesisEdges` and recording verification beliefs.
+   */
+  runCounterfactualSelfRevision(options?: {
+    minConflictsResolved?: number;
+    maxQuarantines?: number;
+  }): CounterfactualRevisionReport {
+    const report = evaluateCounterfactualSelfRevision(this.relations(), this.negationsList(), options);
+    if (report.quarantined.length === 0) return report;
+
+    for (const item of report.quarantined) {
+      const { subject, predicate, object } = item.edge;
+      for (let i = this.chaperoneRelations.length - 1; i >= 0; i -= 1) {
+        const r = this.chaperoneRelations[i];
+        if (r.subject === subject && r.predicate === predicate && r.object === object) {
+          this.chaperoneRelations.splice(i, 1);
+        }
+      }
+      const alreadyHyp = this.hypothesisEdges.some(
+        (h) => h.subject === subject && h.predicate === predicate && h.object === object
+      );
+      if (!alreadyHyp) {
+        this.hypothesisEdges.push({ ...item.edge, tier: 'hypothesis' });
+      }
+      this.storeBelief(
+        subject,
+        `Quarantined uncorroborated claim "${subject} ${predicateVerb(predicate, object)} ${object}" pending verification (${item.conflictsResolved} conflicts resolved): ${item.verificationQuestion}`,
+        'relation-conflict',
+        {
+          predicate,
+          quarantinedObject: object,
+          conflictsResolved: item.conflictsResolved,
+          deltaConsistentKirchhoffBits: item.deltaConsistentKirchhoffBits,
+          verificationQuestion: item.verificationQuestion
+        },
+        true
+      );
+    }
+    this.invalidateRelations();
+    this.maybePersist();
+    return report;
   }
 }

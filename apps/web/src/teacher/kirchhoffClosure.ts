@@ -398,3 +398,417 @@ export class Chiral108GraphLayer {
     });
   }
 }
+
+// ═══════════════════════════════════════════════════════════════════════════
+// PHASE 7A — KRON EFFECTIVE-RESISTANCE SURGICAL BLAME LOCALIZATION
+// ═══════════════════════════════════════════════════════════════════════════
+
+export interface SurgicalEdgeRef {
+  readonly subject: string;
+  readonly predicate: RelationPredicate;
+  readonly object: string;
+}
+
+/**
+ * Compute max-normalized Kron effective-resistance surgical blame weights
+ * `w_i in (0, 1]` for a cited multi-edge derivation `edges`.
+ *
+ * Physics & epistemic properties:
+ *   1. Single-edge citation (`edges.length <= 1`) returns `[1.0]` (bit-identical
+ *      to legacy single-edge world feedback).
+ *   2. For each cited edge `e = (u, p, v)`, local effective resistance `R_e`
+ *      equals `kronEffectiveResistance(relations, u, v, denied)` when `p === 'is-a'`
+ *      (strictly lowered by independent parallel `is-a` routes via Rayleigh
+ *      monotonicity) and `1 / edgeConductance(e)` otherwise.
+ *   3. Vulnerability scales as `v_e = R_e / (C_e^3 * (1 + 0.75 * D_e))`, where
+ *      `C_e >= 1` is the distinct source-class corroboration count and `D_e` is
+ *      the downstream `is-a` fan-in of `u` (protecting shared taxonomic hubs
+ *      whose properties are corroborated across multiple subkinds).
+ *   4. Normalizing by `max_j v_j` assigns full `1.0` demotion weight to the
+ *      weakest uncorroborated bottleneck while shielding corroborated backbone
+ *      edges from collateral damage.
+ */
+export function computeKronSurgicalBlameWeights(
+  edges: readonly SurgicalEdgeRef[],
+  relations: readonly Relation[],
+  denied: KirchhoffDenied = NOT_DENIED
+): number[] {
+  if (edges.length === 0) return [];
+  if (edges.length === 1) return [1.0];
+
+  // Index stored relations by `(subject, predicate, object)` and `is-a` child fan-in per parent.
+  const storedByKey = new Map<string, Relation[]>();
+  const childFanIn = new Map<string, Set<string>>();
+  for (const r of relations) {
+    const s = r.subject.trim().toLowerCase();
+    const o = r.object.trim().toLowerCase();
+    const k = `${s}\u0000${r.predicate}\u0000${o}`;
+    const bucket = storedByKey.get(k);
+    if (bucket === undefined) storedByKey.set(k, [r]);
+    else bucket.push(r);
+    if (r.predicate === 'is-a' && s !== o && !denied(s, 'is-a', o)) {
+      let children = childFanIn.get(o);
+      if (children === undefined) {
+        children = new Set<string>();
+        childFanIn.set(o, children);
+      }
+      children.add(s);
+    }
+  }
+
+  const rawVuln = new Float64Array(edges.length);
+  let maxVuln = 0;
+
+  for (let i = 0; i < edges.length; i += 1) {
+    const e = edges[i];
+    const u = e.subject.trim().toLowerCase();
+    const v = e.object.trim().toLowerCase();
+    const matches = storedByKey.get(`${u}\u0000${e.predicate}\u0000${v}`) ?? [];
+
+    let corroboration = 1;
+    let gSum = 0;
+    if (matches.length > 0) {
+      const mergedClasses = new Set<string>();
+      for (const m of matches) {
+        for (const cls of distinctClasses(classesOf(m))) mergedClasses.add(cls);
+        gSum += edgeConductance(m);
+      }
+      corroboration = Math.max(1, mergedClasses.size);
+    } else {
+      gSum = 0.65;
+    }
+
+    let rLocal = 1 / Math.max(0.05, gSum);
+    if (e.predicate === 'is-a') {
+      const rKron = kronEffectiveResistance(relations, u, v, denied);
+      if (Number.isFinite(rKron) && rKron > 0) {
+        rLocal = rKron;
+      }
+    }
+
+    const fanIn = childFanIn.get(u)?.size ?? 0;
+    const hubShield = 1 + 0.75 * fanIn;
+    const corrShield = corroboration * corroboration * corroboration;
+    const vuln = rLocal / (corrShield * hubShield);
+    rawVuln[i] = vuln;
+    if (vuln > maxVuln) maxVuln = vuln;
+  }
+
+  if (maxVuln <= 0) return edges.map(() => 1.0);
+  const weights = new Array<number>(edges.length);
+  for (let i = 0; i < edges.length; i += 1) {
+    weights[i] = Math.max(0.02, Math.min(1.0, rawVuln[i] / maxVuln));
+  }
+  return weights;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// PHASE 7B — ACTIVE CURIOSITY DRIVEN BY EXPECTED ΔH_KIRCHHOFF REDUCTION
+// ═══════════════════════════════════════════════════════════════════════════
+
+export interface KirchhoffCuriosityCandidate {
+  /** Candidate edge `(subject, predicate, object)` whose verification is being queried. */
+  readonly subject: string;
+  readonly predicate: RelationPredicate;
+  readonly object: string;
+  /** Human-readable question to ask the teacher/user. */
+  readonly question: string;
+  /** Optional prior plausibility in `(0, 1]` (default `1.0`). */
+  readonly prior?: number;
+}
+
+export interface RankedKirchhoffQuestion extends KirchhoffCuriosityCandidate {
+  /** Expected Kirchhoff closure entropy reduction `E[ΔH_Kirchhoff]` in bits (`>= 0`). */
+  readonly expectedBitsGain: number;
+  /** Number of concepts in `subject`'s `is-a` descendant subtree unlocked by this edge. */
+  readonly affectedConcepts: number;
+}
+
+/**
+ * Rank candidate curiosity questions by expected Kirchhoff closure entropy
+ * reduction `E[ΔH_Kirchhoff]` in O(local subtree * predicates) time (`< 5 ms`
+ * on 500-node graphs), without running a full-graph Laplacian rebuild per candidate.
+ */
+export function rankKirchhoffCuriosityCandidates(input: {
+  relations: readonly Relation[];
+  negations?: readonly Negation[];
+  candidates: readonly KirchhoffCuriosityCandidate[];
+  concepts?: ReadonlySet<string>;
+  hypotheticalConductance?: number;
+}): RankedKirchhoffQuestion[] {
+  const { relations, candidates } = input;
+  if (candidates.length === 0) return [];
+  const gNew = Math.max(0.1, input.hypotheticalConductance ?? 0.65);
+  const rNew = 1 / gNew;
+
+  const key3 = (s: string, p: string, o: string): string => `${s}\u0000${p}\u0000${o}`;
+  const deniedSet = new Set(
+    (input.negations ?? []).map((n) => key3(n.subject.toLowerCase(), n.predicate, n.object.toLowerCase()))
+  );
+  const denied: KirchhoffDenied = (s, p, o) => deniedSet.has(key3(s.toLowerCase(), p, o.toLowerCase()));
+
+  const isAParents = new Map<string, Array<{ parent: string; g: number }>>();
+  const isAChildren = new Map<string, Array<{ child: string; g: number }>>();
+  const ownByNodePred = new Map<string, Map<string, number>>();
+  const existingTriples = new Set<string>();
+
+  for (const rel of relations) {
+    const s = rel.subject.trim().toLowerCase();
+    const o = rel.object.trim().toLowerCase();
+    if (denied(s, rel.predicate, o)) continue;
+    existingTriples.add(key3(s, rel.predicate, o));
+    const g = edgeConductance(rel);
+
+    const npKey = `${s}\u0000${rel.predicate}`;
+    let objMap = ownByNodePred.get(npKey);
+    if (objMap === undefined) {
+      objMap = new Map<string, number>();
+      ownByNodePred.set(npKey, objMap);
+    }
+    objMap.set(o, (objMap.get(o) ?? 0) + g);
+
+    if (rel.predicate === 'is-a' && s !== o) {
+      const pList = isAParents.get(s) ?? [];
+      pList.push({ parent: o, g });
+      isAParents.set(s, pList);
+
+      const cList = isAChildren.get(o) ?? [];
+      cList.push({ child: s, g });
+      isAChildren.set(o, cList);
+    }
+  }
+
+  // Shortest series resistance `R(a ->* b)` cache via Dijkstra/BFS over `is-a` parents:
+  const ancestorsCache = new Map<string, Map<string, number>>();
+  const ancestorsOf = (start: string): Map<string, number> => {
+    const hit = ancestorsCache.get(start);
+    if (hit !== undefined) return hit;
+    const dist = new Map<string, number>([[start, 0]]);
+    const queue: string[] = [start];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      const dCur = dist.get(cur)!;
+      for (const { parent, g } of isAParents.get(cur) ?? []) {
+        const dNext = dCur + 1 / g;
+        const prev = dist.get(parent);
+        if (prev === undefined || dNext < prev - 1e-9) {
+          dist.set(parent, dNext);
+          queue.push(parent);
+        }
+      }
+    }
+    ancestorsCache.set(start, dist);
+    return dist;
+  };
+
+  // Reverse `is-a` descendants `desc(u)` with series resistance `R(desc ->* u)`:
+  const descendantsCache = new Map<string, Map<string, number>>();
+  const descendantsOf = (hub: string): Map<string, number> => {
+    const hit = descendantsCache.get(hub);
+    if (hit !== undefined) return hit;
+    const dist = new Map<string, number>([[hub, 0]]);
+    const queue: string[] = [hub];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      const dCur = dist.get(cur)!;
+      for (const { child, g } of isAChildren.get(cur) ?? []) {
+        const dNext = dCur + 1 / g;
+        const prev = dist.get(child);
+        if (prev === undefined || dNext < prev - 1e-9) {
+          dist.set(child, dNext);
+          queue.push(child);
+        }
+      }
+    }
+    descendantsCache.set(hub, dist);
+    return dist;
+  };
+
+  // Baseline total conductance `G_0(concept, predicate)` memoized lazily per `(concept, predicate)`:
+  const baseCondCache = new Map<string, number>();
+  const baseConductanceOf = (concept: string, predicate: RelationPredicate): number => {
+    const ck = `${concept}\u0000${predicate}`;
+    const cached = baseCondCache.get(ck);
+    if (cached !== undefined) return cached;
+
+    let totalG = 0;
+    const own = ownByNodePred.get(ck);
+    if (own !== undefined) {
+      for (const g of own.values()) totalG += g;
+    }
+    const ancs = ancestorsOf(concept);
+    for (const [anc, rAnc] of ancs) {
+      if (anc === concept) continue;
+      if (predicate === 'is-a' && !denied(concept, 'is-a', anc)) {
+        totalG += rAnc > 0 ? 1 / rAnc : 1;
+      }
+      const ancOwn = ownByNodePred.get(`${anc}\u0000${predicate}`);
+      if (ancOwn !== undefined) {
+        for (const [obj, gEdge] of ancOwn) {
+          if (denied(concept, predicate, obj)) continue;
+          totalG += 1 / (rAnc + 1 / gEdge);
+        }
+      }
+    }
+    baseCondCache.set(ck, totalG);
+    return totalG;
+  };
+
+  const unlockedByTargetCache = new Map<string, Map<RelationPredicate, Array<{ obj: string; rTail: number }>>>();
+  const unlockedByTarget = (v: string): Map<RelationPredicate, Array<{ obj: string; rTail: number }>> => {
+    const cached = unlockedByTargetCache.get(v);
+    if (cached !== undefined) return cached;
+    const targetAncs = ancestorsOf(v);
+    const unlockedByPred = new Map<RelationPredicate, Array<{ obj: string; rTail: number }>>();
+    for (const [anc, rFromV] of targetAncs) {
+      const isAList = unlockedByPred.get('is-a') ?? [];
+      isAList.push({ obj: anc, rTail: rFromV });
+      unlockedByPred.set('is-a', isAList);
+
+      for (const p of ENTROPY_PREDICATES) {
+        if (p === 'is-a') continue;
+        const ancOwn = ownByNodePred.get(`${anc}\u0000${p}`);
+        if (ancOwn === undefined) continue;
+        let list = unlockedByPred.get(p);
+        if (list === undefined) {
+          list = [];
+          unlockedByPred.set(p, list);
+        }
+        for (const [obj, gEdge] of ancOwn) {
+          list.push({ obj, rTail: rFromV + 1 / gEdge });
+        }
+      }
+    }
+    unlockedByTargetCache.set(v, unlockedByPred);
+    return unlockedByPred;
+  };
+
+  const ranked: RankedKirchhoffQuestion[] = [];
+
+  for (const cand of candidates) {
+    const u = cand.subject.trim().toLowerCase();
+    const v = cand.object.trim().toLowerCase();
+    const pred = cand.predicate;
+    const prior = Math.max(0, Math.min(1, cand.prior ?? 1.0));
+
+    if (u === v || denied(u, pred, v) || existingTriples.has(key3(u, pred, v))) {
+      ranked.push({ ...cand, expectedBitsGain: 0, affectedConcepts: 0 });
+      continue;
+    }
+
+    const descMap = descendantsOf(u);
+    let gain = 0;
+    let affected = 0;
+
+    if (pred === 'is-a') {
+      // Prevent cycles (`v ->* u`):
+      if (ancestorsOf(v).has(u)) {
+        ranked.push({ ...cand, expectedBitsGain: 0, affectedConcepts: 0 });
+        continue;
+      }
+      const unlockedByPred = unlockedByTarget(v);
+
+      for (const [desc, rDescToU] of descMap) {
+        if (input.concepts !== undefined && !input.concepts.has(desc)) continue;
+        let descMoved = false;
+        for (const [p, items] of unlockedByPred) {
+          let deltaG = 0;
+          for (const item of items) {
+            if (denied(desc, p, item.obj)) continue;
+            const rPath = rDescToU + rNew + item.rTail;
+            deltaG += rPath > 0 ? 1 / rPath : gNew;
+          }
+          if (deltaG > 0) {
+            const g0 = baseConductanceOf(desc, p);
+            gain += 1 / (1 + g0) - 1 / (1 + g0 + deltaG);
+            descMoved = true;
+          }
+        }
+        if (descMoved) affected += 1;
+      }
+    } else {
+      // Property edge `(u, pred, v)` unlocks `(pred, v)` for every `desc` in `descendantsOf(u)`:
+      for (const [desc, rDescToU] of descMap) {
+        if (input.concepts !== undefined && !input.concepts.has(desc)) continue;
+        if (denied(desc, pred, v)) continue;
+        const deltaG = 1 / (rDescToU + rNew);
+        const g0 = baseConductanceOf(desc, pred);
+        gain += 1 / (1 + g0) - 1 / (1 + g0 + deltaG);
+        affected += 1;
+      }
+    }
+
+    ranked.push({
+      ...cand,
+      expectedBitsGain: prior * gain,
+      affectedConcepts: affected
+    });
+  }
+
+  ranked.sort((a, b) => b.expectedBitsGain - a.expectedBitsGain || b.affectedConcepts - a.affectedConcepts);
+  return ranked;
+}
+
+/**
+ * Discover structural bridge and hub-property curiosity candidates directly
+ * from a fragmented relation graph and rank them by `E[ΔH_Kirchhoff]`.
+ */
+export function discoverKirchhoffCuriosityQuestions(input: {
+  relations: readonly Relation[];
+  negations?: readonly Negation[];
+  concepts?: ReadonlySet<string>;
+  maxCandidates?: number;
+}): RankedKirchhoffQuestion[] {
+  const { relations } = input;
+  const maxCands = input.maxCandidates ?? 96;
+  const hasParent = new Set<string>();
+  const childCount = new Map<string, number>();
+  const propCount = new Map<string, number>();
+  const allNodes = new Set<string>();
+
+  for (const r of relations) {
+    const s = r.subject.trim().toLowerCase();
+    const o = r.object.trim().toLowerCase();
+    allNodes.add(s);
+    if (r.predicate === 'is-a' && s !== o) {
+      hasParent.add(s);
+      allNodes.add(o);
+      childCount.set(o, (childCount.get(o) ?? 0) + 1);
+    } else {
+      propCount.set(s, (propCount.get(s) ?? 0) + 1);
+    }
+  }
+
+  // Unrooted sub-hubs (have children, no parent) and property-rich superclass roots:
+  const unrootedSubHubs = [...allNodes]
+    .filter((n) => !hasParent.has(n) && (childCount.get(n) ?? 0) > 0)
+    .sort((a, b) => (childCount.get(b) ?? 0) - (childCount.get(a) ?? 0))
+    .slice(0, 16);
+
+  const superHubs = [...allNodes]
+    .filter((n) => (propCount.get(n) ?? 0) >= 2)
+    .sort((a, b) => (propCount.get(b) ?? 0) + (childCount.get(b) ?? 0) - ((propCount.get(a) ?? 0) + (childCount.get(a) ?? 0)))
+    .slice(0, 12);
+
+  const candidates: KirchhoffCuriosityCandidate[] = [];
+  for (const sub of unrootedSubHubs) {
+    for (const sup of superHubs) {
+      if (sub === sup) continue;
+      candidates.push({
+        subject: sub,
+        predicate: 'is-a',
+        object: sup,
+        question: `Is a ${sub} a kind of ${sup}?`
+      });
+      if (candidates.length >= maxCands) break;
+    }
+    if (candidates.length >= maxCands) break;
+  }
+
+  return rankKirchhoffCuriosityCandidates({
+    relations,
+    negations: input.negations,
+    concepts: input.concepts,
+    candidates
+  });
+}

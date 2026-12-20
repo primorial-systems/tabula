@@ -32,6 +32,7 @@ import {
 import {
   deniedFromNegations
 } from '../chain';
+import { computeKronSurgicalBlameWeights } from '../kirchhoffClosure';
 import {
   classifyUtterance,
   blendReward,
@@ -319,8 +320,20 @@ export function CreativeMixin<TBase extends Constructor<TeacherAgentCore & Cross
       // a low-reliability bucket weakens/strengthens edges less (P8 rides on
       // the weighted grade, never on its unweighted band).
       const edgeDelta = rawDelta > 0 ? 0.2 * feedbackWeight : rawDelta < 0 ? -0.2 * feedbackWeight : 0;
-      for (const edge of citedEdges) {
-        this.bumpEdge(edge.subject, edge.predicate, edge.object, edgeDelta);
+      if (edgeDelta < 0 && citedEdges.length >= 2) {
+        const blameWeights = computeKronSurgicalBlameWeights(
+          citedEdges,
+          this.relations(),
+          deniedFromNegations(this.negations)
+        );
+        for (let i = 0; i < citedEdges.length; i += 1) {
+          const edge = citedEdges[i];
+          this.bumpEdge(edge.subject, edge.predicate, edge.object, edgeDelta * blameWeights[i]);
+        }
+      } else {
+        for (const edge of citedEdges) {
+          this.bumpEdge(edge.subject, edge.predicate, edge.object, edgeDelta);
+        }
       }
       // P14: the world's verdict is a source class. An ACCEPTED graded answer
       // corroborates the edges it cited (>= 2 independent classes -> spoken

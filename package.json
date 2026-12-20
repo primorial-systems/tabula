@@ -2,7 +2,7 @@
   "name": "tabula",
   "private": true,
   "version": "0.1.0",
-  "description": "Tabula: continual epistemic learning & zero-hallucination reasoning engine from Primorial Systems. Monorepo: @primorial/tabula-core + @primorial/tabula-web.",
+  "description": "Tabula: continual epistemic learning & zero-hallucination reasoning engine from Primorial Systems. Monorepo: @primorial/tabula-core + @primorial/tabula-web + @primorial/tabula-mcp.",
   "repository": {
     "type": "git",
     "url": "https://github.com/primorial-systems/tabula.git"

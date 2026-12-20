@@ -22,7 +22,7 @@
  */
 
 import { tokenizeText, isContentWord, singularize } from './context';
-import { PrimorialVectorRingSSM, type PrimorialVectorRingSnapshot } from '@primorial/tabula-core';
+import { encodeTopicVector, fnv1a, PrimorialVectorRingSSM, type PrimorialVectorRingSnapshot } from '@primorial/tabula-core';
 
 export type EpisodicFactKind = 'user-fact' | 'vocabulary' | 'topic' | 'time';
 
@@ -267,6 +267,58 @@ export function vocabularyContent(word: string, correct: number, wrong: number):
 }
 
 // ────────────────────────────────────────────────────────────────────────────
+// Phase 7C — Conversational Episodic Recall & Turn-Lag Query Parser
+// ────────────────────────────────────────────────────────────────────────────
+
+const DISCUSSED_PATTERNS: readonly RegExp[] = [
+  /^(?:have we|did we) (?:ever )?(?:talk|talked|speak|spoken|chat|chatted|discuss|discussed)(?: about)? (.+?)(?:\s+(?:before|earlier|previously|yet))?\??$/i,
+  /^do you remember (?:talking|speaking|chatting|discussing) about (.+?)(?:\s+(?:before|earlier|previously))?\??$/i
+];
+
+const TURN_LAG_PATTERNS: readonly RegExp[] = [
+  /^how many turns ago did we (?:talk|speak|chat|discuss)(?: about)? (.+?)\??$/i,
+  /^(?:when|how long ago) did we (?:last )?(?:talk|speak|chat|discuss)(?: about)? (.+?)\??$/i
+];
+
+export function parseEpisodicRecallQuestion(
+  rawUtterance: string
+): { kind: 'discussed' | 'turn-lag'; topicPhrase: string; tokens: string[] } | null {
+  const trimmed = rawUtterance.trim().replace(/[.!]+$/, '');
+  const cleanPhrase = (raw: string): { topicPhrase: string; tokens: string[] } | null => {
+    const stripped = raw
+      .trim()
+      .replace(/\?+$/, '')
+      .replace(/^(?:the|a|an)\s+/i, '')
+      .replace(/\s+(?:before|earlier|previously|yet)$/i, '')
+      .trim();
+    if (stripped.length === 0) return null;
+    const tokens = [...new Set(tokenizeText(stripped).map(singularize).filter(isContentWord))];
+    if (tokens.length === 0) return null;
+    return { topicPhrase: stripped, tokens };
+  };
+
+  for (const re of TURN_LAG_PATTERNS) {
+    const hit = re.exec(trimmed);
+    if (hit !== null) {
+      const cleaned = cleanPhrase(hit[1]);
+      if (cleaned !== null) return { kind: 'turn-lag', ...cleaned };
+    }
+  }
+  for (const re of DISCUSSED_PATTERNS) {
+    const hit = re.exec(trimmed);
+    if (hit !== null) {
+      const cleaned = cleanPhrase(hit[1]);
+      if (cleaned !== null) return { kind: 'discussed', ...cleaned };
+    }
+  }
+  return null;
+}
+
+export function isEpisodicRecallQuestion(rawUtterance: string): boolean {
+  return parseEpisodicRecallQuestion(rawUtterance) !== null;
+}
+
+// ────────────────────────────────────────────────────────────────────────────
 // The memory
 // ────────────────────────────────────────────────────────────────────────────
 
@@ -277,6 +329,7 @@ export interface EpisodicMemorySnapshot {
   sessionId: string | null;
   lastTurnAt: number | null;
   temporalRing?: PrimorialVectorRingSnapshot;
+  seenTokenBloom?: number[];
 }
 
 interface TopicCounter {
@@ -290,9 +343,47 @@ interface TopicCounter {
 export class EpisodicMemory {
   private readonly facts = new Map<string, EpisodicFact>();
   private readonly topicCounters = new Map<string, TopicCounter>();
-  private readonly temporalRing = new PrimorialVectorRingSSM({ dim: 64 });
+  private readonly temporalRing = new PrimorialVectorRingSSM({
+    primes: [41, 43, 47, 53, 59, 61, 67, 71],
+    dim: 1024
+  });
+  /** Fixed 8-KB (65,536-bit) 4-hash presence filter — O(1) bounded memory, zero strings stored. */
+  private readonly seenTokenBloom = new Uint32Array(2048);
+  /** Fixed 4-KB Count-Min frequency sketch for selective IDF gating on the CRT ring. */
+  private readonly tokenFreqSketch = new Uint8Array(4096);
   private sessionId: string | null = null;
   private lastTurnAt: number | null = null;
+
+  private bumpAndReadTokenFreq(token: string): number {
+    const key = token.trim().toLowerCase();
+    let minCount = 255;
+    for (let k = 0; k < 3; k += 1) {
+      const idx = fnv1a(`cm:${k}:${key}`) & 4095;
+      const next = Math.min(255, this.tokenFreqSketch[idx] + 1);
+      this.tokenFreqSketch[idx] = next;
+      if (next < minCount) minCount = next;
+    }
+    return minCount;
+  }
+
+  private markTokenInBloom(token: string): void {
+    const key = token.trim().toLowerCase();
+    if (key.length === 0) return;
+    for (let k = 0; k < 4; k += 1) {
+      const bit = fnv1a(`bloom:${k}:${key}`) & 65535;
+      this.seenTokenBloom[bit >>> 5] |= 1 << (bit & 31);
+    }
+  }
+
+  private isTokenInBloom(token: string): boolean {
+    const key = token.trim().toLowerCase();
+    if (key.length === 0) return false;
+    for (let k = 0; k < 4; k += 1) {
+      const bit = fnv1a(`bloom:${k}:${key}`) & 65535;
+      if ((this.seenTokenBloom[bit >>> 5] & (1 << (bit & 31))) === 0) return false;
+    }
+    return true;
+  }
 
   constructor(
     private readonly sessionGapMs = SESSION_GAP_MS,
@@ -306,7 +397,12 @@ export class EpisodicMemory {
    * yield user-facts and topic recurrence; the observer's own words are
    * never evidence about the human.
    */
-  observeTurn(role: 'user' | 'observer', text: string, at = Date.now()): EpisodicTurnResult {
+  observeTurn(
+    role: 'user' | 'observer',
+    text: string,
+    at = Date.now(),
+    options?: { isMetaQuery?: boolean }
+  ): EpisodicTurnResult {
     const trimmed = text.trim();
     if (trimmed.length === 0) return { stored: [], touched: [], sessionStarted: false, gapMs: null };
 
@@ -329,6 +425,12 @@ export class EpisodicMemory {
     }
     this.lastTurnAt = at;
     if (role !== 'user') return { stored: [], touched: [], sessionStarted, gapMs };
+    if (options?.isMetaQuery === true) {
+      // Advance the CRT turn clock by 1 silent tick without imprinting the
+      // meta-question's own queried word as a false topic sighting.
+      this.temporalRing.stepTokens([], 0);
+      return { stored: [], touched: [], sessionStarted, gapMs };
+    }
 
     const stored: EpisodicFact[] = [];
     const touched: EpisodicFact[] = [];
@@ -353,12 +455,36 @@ export class EpisodicMemory {
       stored.push(fact);
     }
 
-    // Imprint the turn's content words into the bounded 41×64 CRT temporal ring
-    // (30,030-turn alias-free lag horizon, zero raw transcript storage),
-    // gating salient episodic events at 1.0 and routine chatter at 0.08.
-    const ringTokens = [...new Set(tokenizeText(trimmed).map(singularize).filter(isContentWord))];
-    const writeGate = stored.length > 0 || touched.length > 0 ? 1.0 : 0.08;
-    this.temporalRing.stepTokens(ringTokens, writeGate);
+    // Imprint the turn's content words into the bounded 6-prime CRT temporal ring
+    // using a 4-KB Count-Min IDF selective write gate: novel/rare topics get full
+    // resonance amplitude while repetitive boilerplate ("today", "notes", etc.)
+    // is attenuated automatically without storing any raw transcript strings.
+    const allContentTokens = [...new Set(tokenizeText(trimmed).map(singularize).filter(isContentWord))];
+    for (const tok of allContentTokens) this.markTokenInBloom(tok);
+    const ringTokens = match !== null && match.topics.length > 0 ? match.topics : allContentTokens;
+    if (ringTokens.length === 0) {
+      this.temporalRing.stepTokens([], 0);
+    } else {
+      const dim = this.temporalRing.dim;
+      const composite = new Float64Array(dim);
+      let hasSignal = false;
+      for (const tok of ringTokens) {
+        const freq = this.bumpAndReadTokenFreq(tok);
+        // IDF weight: 1.0 on 1st sighting, 0.58 on 3rd, 0.20 on 25th, 0.03 on 900th.
+        // Superimpose each token's unit probe vector directly (without dividing by
+        // sqrt(numTokens)) so every novel word in a multi-word sentence retains full
+        // matched-filter resonance amplitude in the 1024-D 8-prime CRT ring.
+        const weight = 1 / Math.sqrt(freq);
+        const unit = encodeTopicVector([tok], dim);
+        for (let c = 0; c < dim; c += 1) {
+          if (unit[c] !== 0) {
+            composite[c] += weight * unit[c];
+            hasSignal = true;
+          }
+        }
+      }
+      this.temporalRing.stepVector(composite, hasSignal ? 1.0 : 0);
+    }
 
     return { stored, touched, sessionStarted, gapMs };
   }
@@ -422,12 +548,94 @@ export class EpisodicMemory {
   }
 
   /** Estimate how many user turns ago a topic or phrase was discussed using the CRT coprime ring. */
-  estimateTopicTurnLag(topicOrUtterance: string, maxLag = 512): { lag: number; score: number; margin: number } | null {
+  estimateTopicTurnLag(topicOrUtterance: string, maxLag = 2048): { lag: number; score: number; margin: number } | null {
     const tokens = [...new Set(tokenizeText(topicOrUtterance).map(singularize).filter(isContentWord))];
     if (tokens.length === 0 || this.temporalRing.stepCount === 0) return null;
-    const probe = this.temporalRing.probeTokenLag(tokens, maxLag, 2);
-    if (probe === null || probe.bestScore < 0.35) return null;
+    if (!tokens.every((t) => this.isTokenInBloom(t))) return null;
+    const probe = this.temporalRing.probeTokenLag(tokens, Math.min(maxLag, this.temporalRing.stepCount), 2);
+    if (probe === null) return null;
+    const minScore = this.temporalRing.stepCount > 64 ? 0.24 : 0.22;
+    const minMargin = this.temporalRing.stepCount > 12 ? 0.04 : 0.0;
+    if (probe.bestScore < minScore || probe.margin < minMargin) return null;
     return { lag: probe.bestLag, score: probe.bestScore, margin: probe.margin };
+  }
+
+  /**
+   * Phase 7C: Deterministic conversational episodic recall & CRT turn-lag
+   * operator. Answers `"have we talked about <X> before?"` and
+   * `"how many turns ago did we discuss <X>?"` without raw transcript logs
+   * and with zero fabrication on unseen topics.
+   */
+  answerEpisodicRecallQuestion(
+    rawUtterance: string,
+    maxLag = 2048
+  ): {
+    kind: 'discussed' | 'turn-lag';
+    topic: string;
+    found: boolean;
+    lag: number | null;
+    timesSeen: number | null;
+    answer: string;
+  } | null {
+    const parsed = parseEpisodicRecallQuestion(rawUtterance);
+    if (parsed === null) return null;
+    const { kind, topicPhrase, tokens } = parsed;
+    if (tokens.length === 0) return null;
+
+    // 1. Check structured episodic facts & topic counters.
+    let matchedFact: EpisodicFact | null = null;
+    for (const fact of this.facts.values()) {
+      if (fact.kind === 'time') continue;
+      if (tokens.every((t) => fact.topics.includes(t))) {
+        if (matchedFact === null || fact.lastSeenAt > matchedFact.lastSeenAt) matchedFact = fact;
+      }
+    }
+    const counter = tokens.length === 1 ? this.topicCounters.get(tokens[0]) ?? null : null;
+
+    // 2. Probe the pairwise-coprime CRT temporal ring for exact turn lag.
+    const crtProbe = this.estimateTopicTurnLag(topicPhrase, maxLag);
+    const found = matchedFact !== null || counter !== null || crtProbe !== null;
+    const displayTopic = topicPhrase.replace(/["'?]/g, '').trim();
+
+    if (!found) {
+      return {
+        kind,
+        topic: tokens[0],
+        found: false,
+        lag: null,
+        timesSeen: null,
+        answer: `No, we have not talked about ${displayTopic} yet.`
+      };
+    }
+
+    const lag = crtProbe?.lag ?? null;
+    const timesSeen = matchedFact?.timesSeen ?? counter?.count ?? null;
+    const lagPhrase =
+      lag !== null ? `${lag} user turn${lag === 1 ? '' : 's'} ago` : null;
+    const countPhrase =
+      timesSeen !== null && timesSeen > 1 ? ` (${timesSeen} times)` : '';
+
+    if (kind === 'turn-lag') {
+      const answer =
+        lagPhrase !== null
+          ? `We discussed ${displayTopic} ${lagPhrase}${countPhrase}.`
+          : `Yes, we discussed ${displayTopic} earlier${countPhrase}, though the exact turn offset is outside my ring window.`;
+      return { kind, topic: tokens[0], found: true, lag, timesSeen, answer };
+    }
+
+    const factDetail =
+      matchedFact !== null && matchedFact.kind === 'user-fact'
+        ? ` — you mentioned "${matchedFact.content}"`
+        : '';
+    const whenDetail = lagPhrase !== null ? ` (${lagPhrase}${countPhrase})` : countPhrase;
+    return {
+      kind,
+      topic: tokens[0],
+      found: true,
+      lag,
+      timesSeen,
+      answer: `Yes, we have talked about ${displayTopic} before${whenDetail}${factDetail}.`
+    };
   }
 
   /** Every stored fact (read-only — introspection/UI). */
@@ -493,7 +701,8 @@ export class EpisodicMemory {
       })),
       sessionId: this.sessionId,
       lastTurnAt: this.lastTurnAt,
-      temporalRing: this.temporalRing.snapshot()
+      temporalRing: this.temporalRing.snapshot(),
+      seenTokenBloom: Array.from(this.seenTokenBloom)
     };
   }
 
@@ -503,10 +712,20 @@ export class EpisodicMemory {
     if (snapshot === null || typeof snapshot !== 'object') return;
     this.facts.clear();
     this.topicCounters.clear();
+    this.seenTokenBloom.fill(0);
+    this.tokenFreqSketch.fill(0);
+    if (Array.isArray(snapshot.seenTokenBloom) && snapshot.seenTokenBloom.length === this.seenTokenBloom.length) {
+      for (let i = 0; i < this.seenTokenBloom.length; i += 1) {
+        this.seenTokenBloom[i] = Number(snapshot.seenTokenBloom[i]) >>> 0;
+      }
+    }
     if (Array.isArray(snapshot.facts)) {
       for (const raw of snapshot.facts) {
         const fact = this.sanitizeFact(raw);
-        if (fact !== null) this.facts.set(fact.id, fact);
+        if (fact !== null) {
+          this.facts.set(fact.id, fact);
+          for (const t of fact.topics) this.markTokenInBloom(t);
+        }
       }
     }
     if (Array.isArray(snapshot.topicCounters)) {
@@ -514,6 +733,7 @@ export class EpisodicMemory {
         if (typeof raw !== 'object' || raw === null || typeof raw.topic !== 'string' || typeof raw.count !== 'number') {
           continue;
         }
+        this.markTokenInBloom(raw.topic);
         this.topicCounters.set(raw.topic, {
           topic: raw.topic,
           count: Math.max(1, Math.floor(raw.count)),

@@ -459,6 +459,8 @@ export class TeacherAgentCore {
   protected persistTimer: ReturnType<typeof setTimeout> | null = null;
   /** Wall-clock of the first unwritten mutation (bounds the coalescing). */
   protected dirtySince: number | null = null;
+  /** Phase 4A: Monotonic epoch incremented on any relation/overlay/grown-word invalidation. */
+  protected relationsMutationEpoch = 0;
   /**
    * Runtime-tunable behaviour. Never the prime basis — changing that would
    * decode stored traces against a mismatched encoding.

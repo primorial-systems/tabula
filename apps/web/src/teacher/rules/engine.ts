@@ -28,6 +28,7 @@ export const RULE_CYCLE_MEMO = 1024;
 export const RULE_CYCLE_HASH_STEPS = 4096;
 export const RULE_MAX_TRACE = 200;
 export const ITE = 'ite';
+const mathImul = Math.imul;
 
 export interface EngineOptions {
   /** Hard rewrite-step budget per query. */
@@ -53,9 +54,9 @@ type RewriteOnce =
 
 interface WalkFrame {
   node: Term;
-  /** The child-index path from the root to this node. */
-  path: number[];
-  /** The next argument index to descend into (-1 = exhausted). */
+  /** Index of `node` inside its parent symbol's `args` (-1 for root). */
+  childIndex: number;
+  /** The next argument index to descend into. */
   nextArg: number;
 }
 
@@ -83,8 +84,15 @@ interface WalkFrame {
  * branch. `none` = no redex anywhere (an irreducible normal form — the
  * caller's decoder decides whether it is an answer).
  */
-function rewriteOnce(store: RuleStore, term: Term, normalMemo: Set<Term>): RewriteOnce {
-  const stack: WalkFrame[] = [{ node: term, path: [], nextArg: 0 }];
+function rewriteOnce(
+  store: RuleStore,
+  term: Term,
+  normalMemo: Set<Term>,
+  stack: WalkFrame[],
+  scratchBindings: Map<string, Term>
+): RewriteOnce {
+  stack.length = 0;
+  stack.push({ node: term, childIndex: -1, nextArg: 0 });
   for (;;) {
     const frame = stack[stack.length - 1];
     const node = frame.node;
@@ -108,26 +116,27 @@ function rewriteOnce(store: RuleStore, term: Term, normalMemo: Set<Term>): Rewri
         // Lazy: only the condition may reduce; branches stay untouched.
         if (frame.nextArg === 0) {
           frame.nextArg = 1;
-          stack.push({ node: cond, path: [...frame.path, 0], nextArg: 0 });
+          stack.push({ node: cond, childIndex: 0, nextArg: 0 });
           continue;
         }
         // The condition is irreducible — the ite can never select.
         return { status: 'stuck' };
       }
       // CALL-BY-VALUE: descend into the arguments first — a rule fires only
-      // once every argument is a normal form (otherwise a rule whose
-      // patterns are all variables would fire on unreduced computations and
-      // re-nest them, the measured gcd divergence).
+      // once every argument is a normal form.
       if (frame.nextArg < node.args.length) {
         const index = frame.nextArg;
         frame.nextArg += 1;
-        stack.push({ node: node.args[index], path: [...frame.path, index], nextArg: 0 });
+        stack.push({ node: node.args[index], childIndex: index, nextArg: 0 });
         continue;
       }
       // Every argument is a normal form — the rules may fire (first match
       // in priority order).
-      for (const rule of store.bySymbol(node.head)) {
-        const bindings = matchPattern(rule.lhs, node);
+      const candidates = store.bySymbol(node.head);
+      for (let r = 0; r < candidates.length; r += 1) {
+        const rule = candidates[r];
+        scratchBindings.clear();
+        const bindings = matchPattern(rule.lhs, node, scratchBindings);
         if (bindings !== null) {
           return rewriteAt(stack, frame, substitute(rule.rhs, bindings), rule.id);
         }
@@ -145,13 +154,13 @@ function rewriteOnce(store: RuleStore, term: Term, normalMemo: Set<Term>): Rewri
 function rebuild(stack: WalkFrame[], frame: WalkFrame, replacement: Term, ruleId?: string): RewriteOnce {
   while (stack[stack.length - 1] !== frame) stack.pop();
   let built = replacement;
-  for (let depth = frame.path.length - 1; depth >= 0; depth -= 1) {
-    const ancestor = stack[depth];
-    // Ancestors of a redex are always symbol nodes (only syms have args).
-    if (ancestor.node.t !== 'sym') continue;
-    const args = [...ancestor.node.args];
-    args[frame.path[depth]] = built;
-    built = { t: 'sym', head: ancestor.node.head, args };
+  for (let depth = stack.length - 1; depth >= 1; depth -= 1) {
+    const childIdx = stack[depth].childIndex;
+    const parentNode = stack[depth - 1].node;
+    if (parentNode.t !== 'sym') continue;
+    const args = parentNode.args.slice();
+    args[childIdx] = built;
+    built = { t: 'sym', head: parentNode.head, args };
   }
   return ruleId === undefined ? { status: 'rewrote', next: built } : { status: 'rewrote', next: built, ruleId };
 }
@@ -168,6 +177,98 @@ function rewriteAt(stack: WalkFrame[], frame: WalkFrame, replacement: Term, rule
  * whose condition can never select a branch), or an `exhausted` (fuel out
  * or cycle). Never a throw, never a wrong answer.
  */
+function fnvStr32(str: string, seed = 0x811c9dc5): number {
+  let h = seed >>> 0;
+  for (let i = 0; i < str.length; i += 1) {
+    h ^= str.charCodeAt(i);
+    h = mathImul(h, 0x01000193) >>> 0;
+  }
+  return h;
+}
+
+const HEAD_HASH0_CACHE = new Map<string, number>();
+const HEAD_HASHN_CACHE = new Map<string, number>();
+
+function cachedHeadHash0(head: string): number {
+  let h = HEAD_HASH0_CACHE.get(head);
+  if (h === undefined) {
+    h = fnvStr32(head, 0x55555555);
+    HEAD_HASH0_CACHE.set(head, h);
+  }
+  return h;
+}
+
+function cachedHeadHashN(head: string): number {
+  let h = HEAD_HASHN_CACHE.get(head);
+  if (h === undefined) {
+    h = fnvStr32(head, 0x66666666);
+    HEAD_HASHN_CACHE.set(head, h);
+  }
+  return h;
+}
+
+/** Zero-string-allocation 32-bit structural Merkle hash over immutable Term nodes. */
+function hashTerm32(root: Term, memo: Map<Term, number>, depth = 0): number {
+  const hit = memo.get(root);
+  if (hit !== undefined) return hit;
+  if (depth < 64) {
+    let h: number;
+    if (root.t === 'var') {
+      h = fnvStr32(root.name, 0x11111111);
+    } else if (root.t === 'lit') {
+      const tag = typeof root.value === 'number' ? 0x22222222 : typeof root.value === 'string' ? 0x33333333 : 0x44444444;
+      h = fnvStr32(String(root.value), tag);
+    } else if (root.args.length === 0) {
+      h = cachedHeadHash0(root.head);
+    } else {
+      h = cachedHeadHashN(root.head);
+      for (let i = 0; i < root.args.length; i += 1) {
+        const ch = hashTerm32(root.args[i], memo, depth + 1);
+        h ^= (ch + 0x9e3779b9 + (h << 6) + (h >>> 2)) >>> 0;
+        h = mathImul(h, 0x01000193) >>> 0;
+      }
+    }
+    memo.set(root, h);
+    return h;
+  }
+  const stack: Array<{ node: Term; expanded: boolean }> = [{ node: root, expanded: false }];
+  while (stack.length > 0) {
+    const top = stack[stack.length - 1];
+    if (memo.has(top.node)) {
+      stack.pop();
+      continue;
+    }
+    const node = top.node;
+    if (node.t === 'var') {
+      memo.set(node, fnvStr32(node.name, 0x11111111));
+      stack.pop();
+    } else if (node.t === 'lit') {
+      const tag = typeof node.value === 'number' ? 0x22222222 : typeof node.value === 'string' ? 0x33333333 : 0x44444444;
+      memo.set(node, fnvStr32(String(node.value), tag));
+      stack.pop();
+    } else if (node.args.length === 0) {
+      memo.set(node, fnvStr32(node.head, 0x55555555));
+      stack.pop();
+    } else if (!top.expanded) {
+      top.expanded = true;
+      for (let i = node.args.length - 1; i >= 0; i -= 1) {
+        const child = node.args[i];
+        if (!memo.has(child)) stack.push({ node: child, expanded: false });
+      }
+    } else {
+      let h = fnvStr32(node.head, 0x66666666);
+      for (let i = 0; i < node.args.length; i += 1) {
+        const ch = memo.get(node.args[i]) ?? 0;
+        h ^= (ch + 0x9e3779b9 + (h << 6) + (h >>> 2)) >>> 0;
+        h = mathImul(h, 0x01000193) >>> 0;
+      }
+      memo.set(node, h);
+      stack.pop();
+    }
+  }
+  return memo.get(root) ?? 0;
+}
+
 export function reduce(store: RuleStore, term: Term, options: EngineOptions = {}): Reduction {
   const fuel = options.fuel ?? RULE_DEFAULT_FUEL;
   const memoCap = options.cycleMemo ?? RULE_CYCLE_MEMO;
@@ -177,38 +278,50 @@ export function reduce(store: RuleStore, term: Term, options: EngineOptions = {}
   let steps = 0;
   const trace: DerivationStep[] = [];
   const ruleIds = new Set<string>();
-  const seen = new Set<string>();
-  const history: string[] = [];
+  const hashMemo32 = new Map<Term, number>();
+  const bucketByHash = new Map<number, Term[]>();
+  const history: Array<{ h: number; term: Term }> = [];
   /** Normal-form memo — validated subtrees are skipped by object identity
    *  so deep numerals are never re-walked (see rewriteOnce). */
   const normalMemo = new Set<Term>();
-
-  const recordSeen = (key: string): void => {
-    if (seen.has(key)) return;
-    seen.add(key);
-    history.push(key);
-    if (history.length > memoCap) {
-      const evicted = history.shift();
-      if (evicted !== undefined) seen.delete(evicted);
-    }
-  };
+  const sharedStack: WalkFrame[] = [];
+  const sharedBindings = new Map<string, Term>();
+  let historyHead = 0;
 
   for (;;) {
     if (steps >= fuel) return { outcome: { status: 'exhausted', steps, trace: [...trace] }, ruleIds: [...ruleIds], steps };
-    // CYCLE MEMO, STEP-GATED: hashing the whole term every step is
-    // quadratic for long derivations (percent's 30,000-step reductions on
-    // numerals tens of thousands deep). Loops are caught early — terms are
-    // small in the first steps of any reduction — and beyond the gate the
-    // FUEL cap is the sound backstop: a missed cycle burns fuel and returns
-    // `exhausted`, which is exactly the cycle's verdict anyway. Sound,
-    // deterministic, bounded.
     if (steps < RULE_CYCLE_HASH_STEPS) {
-      const key = hashTerm(current);
-      if (seen.has(key)) return { outcome: { status: 'exhausted', steps, trace: [...trace] }, ruleIds: [...ruleIds], steps };
-      recordSeen(key);
+      const h32 = hashTerm32(current, hashMemo32);
+      const bucket = bucketByHash.get(h32);
+      if (bucket !== undefined) {
+        const currentStr = hashTerm(current);
+        for (let b = 0; b < bucket.length; b += 1) {
+          if (bucket[b] === current || hashTerm(bucket[b]) === currentStr) {
+            return { outcome: { status: 'exhausted', steps, trace: [...trace] }, ruleIds: [...ruleIds], steps };
+          }
+        }
+        bucket.push(current);
+      } else {
+        bucketByHash.set(h32, [current]);
+      }
+      history.push({ h: h32, term: current });
+      if (history.length - historyHead > memoCap) {
+        const evicted = history[historyHead];
+        historyHead += 1;
+        if (historyHead > 2048 && historyHead * 2 >= history.length) {
+          history.splice(0, historyHead);
+          historyHead = 0;
+        }
+        const eb = bucketByHash.get(evicted.h);
+        if (eb !== undefined) {
+          const idx = eb.indexOf(evicted.term);
+          if (idx !== -1) eb.splice(idx, 1);
+          if (eb.length === 0) bucketByHash.delete(evicted.h);
+        }
+      }
     }
 
-    const next = rewriteOnce(store, current, normalMemo);
+    const next = rewriteOnce(store, current, normalMemo, sharedStack, sharedBindings);
     if (next.status === 'none') {
       return { outcome: { status: 'normal', term: current, steps: trace }, ruleIds: [...ruleIds], steps };
     }

@@ -38,8 +38,9 @@ const COMPOSED_PROVENANCE_CAP = 500;
 import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { rename, writeFile } from 'node:fs/promises';
+import { rename } from 'node:fs/promises';
 import { join } from 'node:path';
+import { writeBootstrapJsonChunked } from './bootstrapStreamWriter';
 import type { ObserverSignal, SemanticObserverState } from '@primorial/tabula-core';
 import { ObserverSession } from '../observer/engine';
 import { OBSERVER_OPTIONS } from '../observer/options';
@@ -56,8 +57,9 @@ import { TrainingLoop, EMPTY_TRAINING_STATS, type TrainingStats } from './traini
 import {
   Chaperone,
   OpenAICompatProvider,
-  semanticGrader,
-  type ChaperoneSettings
+  semanticGraderForSettings,
+  type ChaperoneSettings,
+  type TwoTierSemanticGrader
 } from '../teacher/chaperone';
 import { DefinitionsRunner } from './definitionsRunner';
 import { ruleStoreSnapshot } from '../teacher/rulesSnapshot';
@@ -275,7 +277,14 @@ export class ServerSession {
 
   private trainingLoop: TrainingLoop | null = null;
   private definitionsRunner: DefinitionsRunner | null = null;
-  /** One-shot grade tokens → the provenance the server composed from. */
+  /** Cached two-tier semantic grader so fast-tier demotion persists across calls. */
+  private graderInstance: TwoTierSemanticGrader | null | undefined = undefined;
+  private getOrCreateGrader(): TwoTierSemanticGrader | null {
+    if (this.graderInstance === undefined) {
+      this.graderInstance = semanticGraderForSettings(this.options.chaperone);
+    }
+    return this.graderInstance;
+  }
   private readonly composedProvenance = new Map<string, AnswerProvenance>();
   private readonly composedProvenanceOrder: string[] = [];
 
@@ -530,17 +539,18 @@ export class ServerSession {
       };
     }
     try {
-      const grader = semanticGrader(new OpenAICompatProvider(settings));
+      const grader = this.getOrCreateGrader();
       if (grader === null) {
         return { score: null, feedback: 'grading unavailable', graded: null };
       }
+      const activeGraderName = grader.name;
       const outcome = await grader.grade(utterance, answer);
       const graded = this.teacher.gradeCreativeWithReliability(
         provenance,
         outcome?.score ?? null,
         utterance,
         answer,
-        settings.model || settings.endpoint
+        activeGraderName || settings.model || settings.endpoint
       );
       const feedback =
         graded.untrusted === true
@@ -778,20 +788,13 @@ export class ServerSession {
         this.errorMessage = null;
         return flushed;
       }
-      const record = teacher.exportBootstrap('en-20000');
+      const record = await teacher.exportBootstrapAsync('en-20000');
       const target = join(this.options.dataDir, 'model.json');
       const tmp = `${target}.tmp`;
-      // One serialization per snapshot (ANALYSIS.md §6 #15): the record is
-      // ~50 MB at deck scale and stringify blocks the event loop.
-      const serialized = JSON.stringify(record);
-      // AWAITED, NOT SYNC. model.json is 134 MB at deck scale (measured
-      // 2026-09-10) and a synchronous write of it made the server deaf for
-      // seconds at a time, every autosave — long enough that the browser's
-      // 1.5 s probe timed out and the app went "offline" while the server
-      // was in fact healthy and saving (docs/TASKS.md #85).
-      await writeFile(tmp, serialized, 'utf8');
+      // Phase 4A: Stream chunked JSON with setImmediate yields instead of one
+      // monolithic 144 MB JSON.stringify allocation on the HTTP thread.
+      const bytes = await writeBootstrapJsonChunked(tmp, record);
       await rename(tmp, target);
-      const bytes = serialized.length;
       this.savedAt = started;
       this.lastSaveMs = Date.now() - started;
       this.modelPath = target;

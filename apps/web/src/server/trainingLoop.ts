@@ -29,9 +29,10 @@ import {
   Chaperone,
   NullChaperoneProvider,
   OpenAICompatProvider,
-  semanticGrader,
+  createTwoTierSemanticGrader,
   type ChaperoneProvider,
-  type ChaperoneSettings
+  type ChaperoneSettings,
+  type TwoTierSemanticGrader
 } from '../teacher/chaperone';
 import { fromAutonomousEvent, makeEvent, type LearningEvent } from '../learning/events';
 import { checkGrader, describeGraderCheck, graderProbesFrom } from '../teacher/graderCheck';
@@ -219,7 +220,16 @@ export class TrainingLoop {
           ? new OpenAICompatProvider(settings)
           : new NullChaperoneProvider();
     const chaperone = new Chaperone(provider);
-    const grader = semanticGrader(provider);
+    const fastModel = settings.fastModel?.trim() ?? '';
+    const fastProvider =
+      fastModel.length > 0 && fastModel !== settings.model.trim()
+        ? this.options.providerFactory !== undefined
+          ? this.options.providerFactory({ ...settings, model: fastModel })
+          : settings.endpoint.trim().length > 0
+            ? new OpenAICompatProvider({ ...settings, model: fastModel })
+            : null
+        : null;
+    const grader = createTwoTierSemanticGrader(provider, fastProvider);
     const checkEvery = this.options.graderCheckEvery ?? GRADER_CHECK_EVERY;
     if (this.options.corpusDir !== undefined && this.feeder === null) {
       const sources = discoverSources(this.options.corpusDir);
@@ -401,7 +411,7 @@ export class TrainingLoop {
    * The verdict gates every creative grade until the next check. A null
    * provider (no endpoint) never reaches here — semanticGrader returns null.
    */
-  private async graderCheckStep(grader: SemanticGrader, signal: AbortSignal): Promise<LearningEvent[]> {
+  private async graderCheckStep(grader: SemanticGrader | TwoTierSemanticGrader, signal: AbortSignal): Promise<LearningEvent[]> {
     try {
       const probes = graderProbesFrom(this.teacher.listConversationPairs(), this.options.graderCheckProbes ?? GRADER_CHECK_PROBES);
       if (probes.length === 0) return [];
@@ -410,7 +420,33 @@ export class TrainingLoop {
       this.stats.graderChecks += 1;
       this.teacher.recordGraderCheck(check);
       if (check.trusted !== null) this.stats.graderTrusted = check.trusted;
-      return [makeEvent({ kind: check.trusted === false ? 'error' : 'system', label: 'grader', text: describeGraderCheck(check) })];
+      const events: LearningEvent[] = [
+        makeEvent({ kind: check.trusted === false ? 'error' : 'system', label: 'grader', text: describeGraderCheck(check) })
+      ];
+      // Phase 9B: If the fast tier failed checkGrader (`trusted === false`),
+      // auto-demote to the primary model and immediately check the primary model!
+      if (
+        check.trusted === false &&
+        'isFastTierActive' in grader &&
+        typeof grader.isFastTierActive === 'function' &&
+        grader.isFastTierActive()
+      ) {
+        grader.demoteFastTier(check.reason);
+        const primaryCheck = await checkGrader(grader, probes, { signal });
+        if (!signal.aborted) {
+          this.stats.graderChecks += 1;
+          this.teacher.recordGraderCheck(primaryCheck);
+          if (primaryCheck.trusted !== null) this.stats.graderTrusted = primaryCheck.trusted;
+          events.push(
+            makeEvent({
+              kind: primaryCheck.trusted === false ? 'error' : 'system',
+              label: 'grader',
+              text: `fast grader demoted to primary (${grader.name}): ${describeGraderCheck(primaryCheck)}`
+            })
+          );
+        }
+      }
+      return events;
     } catch (reason) {
       return [makeEvent({ kind: 'error', label: 'grader', text: `grader check failed: ${reason instanceof Error ? reason.message : String(reason)}` })];
     }

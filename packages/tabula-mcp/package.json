@@ -1,0 +1,41 @@
+{
+  "name": "@primorial/tabula-mcp",
+  "version": "0.1.0",
+  "description": "Zero-hallucination epistemic memory & symbolic-derivation Model Context Protocol (MCP) server powered by Tabula (@primorial/tabula-core).",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/primorial-systems/tabula.git",
+    "directory": "packages/tabula-mcp"
+  },
+  "homepage": "https://primorialsystems.com",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "bin": {
+    "tabula-mcp": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "type": "commonjs",
+  "files": ["dist", "README.md"],
+  "scripts": {
+    "build": "tsc",
+    "clean": "rm -rf dist",
+    "typecheck": "tsc --noEmit",
+    "test": "jest"
+  },
+  "dependencies": {
+    "@primorial/tabula-core": "file:../tabula-core"
+  },
+  "devDependencies": {
+    "@types/jest": "^30.0.0",
+    "@types/node": "^22.16.5",
+    "jest": "^30.2.0",
+    "ts-jest": "^29.4.6",
+    "typescript": "^5.9.3"
+  },
+  "license": "Apache-2.0"
+}

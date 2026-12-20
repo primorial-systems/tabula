@@ -16,8 +16,8 @@
 import { matchArgs, type DSLValue } from '../technical/dsl';
 import { natFromDecimal, natToDecimal } from './peano';
 import { parseStory, type StoryWorld } from './story';
-import { ratToDecimal } from './rat';
-import { digitsFromDecimal, digitsToDecimal } from './digits';
+import { rational, rationalFromDecimal, ratTerm, ratToDecimal } from './rat';
+import { DIG_UNDEFINED, digitsFromDecimal, digitsToDecimal } from './digits';
 import { intToDecimal } from './int';
 import { parseLogicDrill } from './logic';
 import { tLit, tSym, type Term } from './terms';
@@ -44,47 +44,92 @@ const FAMILY_FUEL: Record<string, number> = {
 
 /** The budget for a story that came out fractional (TASKS #67). */
 const STORY_RAT_FUEL = 200_000;
+/** Phase 6A: positional digit / digit-backed rational derivation fuel budget. */
+const POSITIONAL_FUEL = 80_000;
+/** Operands above this threshold lower automatically from unary Peano `nat.*` to positional `dig.*`. */
+const POSITIONAL_CUTOFF = 100;
+const MAX_POSITIONAL_INT = 1_000_000_000;
 
 const nat = (n: number): Term => natFromDecimal(n);
+const dig = (n: number): Term => digitsFromDecimal(n);
 const gcdTerm = (a: Term, b: Term): Term => tSym('nat.gcd', [a, b]);
+const validPos = (...vals: number[]): boolean =>
+  vals.every((v) => Number.isInteger(v) && v >= 0 && v <= MAX_POSITIONAL_INT);
+
+function normalizeNumericGrouping(text: string): string {
+  let current = text;
+  for (;;) {
+    const next = current.replace(/(\d),(?=\d{3}(?!\d))/g, '$1');
+    if (next === current) return current;
+    current = next;
+  }
+}
 
 function termFor(drill: string, args: DSLValue[]): Term | null {
   const [a, b, c] = args.map((v) => (typeof v === 'number' ? v : NaN));
   switch (drill) {
     case 'addition':
-      return tSym('nat.add', [nat(a), nat(b)]);
     case 'word-problem-add':
+      if ((a > POSITIONAL_CUTOFF || b > POSITIONAL_CUTOFF) && validPos(a, b)) {
+        return tSym('dig.add', [dig(a), dig(b)]);
+      }
       return tSym('nat.add', [nat(a), nat(b)]);
     case 'word-problem-mul':
+    case 'multiplication':
+    case 'area':
+    case 'force':
+      if ((a > POSITIONAL_CUTOFF || b > POSITIONAL_CUTOFF || a * b > 400) && validPos(a, b)) {
+        return tSym('dig.mul', [dig(a), dig(b)]);
+      }
       return tSym('nat.mul', [nat(a), nat(b)]);
     case 'subtraction':
+      if ((a > POSITIONAL_CUTOFF || b > POSITIONAL_CUTOFF) && validPos(a, b)) {
+        return tSym('dig.sub', [dig(a), dig(b)]);
+      }
       return tSym('nat.sub', [nat(a), nat(b)]);
-    case 'multiplication':
-      return tSym('nat.mul', [nat(a), nat(b)]);
     case 'division':
+    case 'density':
+    case 'speed':
       // REVIEW FIX (C2): the generator only asks exact quotients; a typed
-      // "What is 7 / 2?" must DECLINE — nat.div would speak the truncated
-      // floor (3) as the exact answer. b = 0 is declined by the same guard.
-      if (!Number.isFinite(b) || b === 0 || a % b !== 0) return null;
+      // "What is 7 / 2?" must DECLINE — nat.div / dig.div would speak the
+      // truncated floor as the exact answer. b = 0 is declined by the same guard.
+      if (!Number.isFinite(a) || !Number.isFinite(b) || b === 0 || a % b !== 0) return null;
+      if ((a > POSITIONAL_CUTOFF || b > POSITIONAL_CUTOFF) && validPos(a, b)) {
+        return tSym('dig.div', [dig(a), dig(b)]);
+      }
       return tSym('nat.div', [nat(a), nat(b)]);
     case 'remainder':
+      if ((a > POSITIONAL_CUTOFF || b > POSITIONAL_CUTOFF) && validPos(a, b)) {
+        return b === 0 ? DIG_UNDEFINED : tSym('dig.mod', [dig(a), dig(b)]);
+      }
       return tSym('nat.mod', [nat(a), nat(b)]);
     case 'order-of-operations':
+      if ((a > POSITIONAL_CUTOFF || b > POSITIONAL_CUTOFF || c > POSITIONAL_CUTOFF || b * c > 400) && validPos(a, b, c)) {
+        return tSym('dig.add', [dig(a), tSym('dig.mul', [dig(b), dig(c)])]);
+      }
       return tSym('nat.add', [nat(a), tSym('nat.mul', [nat(b), nat(c)])]);
     case 'comparison':
       // REVIEW FIX: a tie ("Which is greater, 5 or 5?") has no answer in
       // this form — decline rather than speak one operand.
       if (a === b) return null;
-      // The answer is the GREATER operand, spoken as text — a single
-      // conditional picks it after the comparison reduces.
+      if ((a > POSITIONAL_CUTOFF || b > POSITIONAL_CUTOFF) && validPos(a, b)) {
+        return tSym('ite', [tSym('dig.lt', [dig(b), dig(a)]), tLit(String(a)), tLit(String(b))]);
+      }
       return tSym('ite', [tSym('nat.gt', [nat(a), nat(b)]), tLit(String(a)), tLit(String(b))]);
     case 'parity':
+      if (a > POSITIONAL_CUTOFF && validPos(a)) {
+        return tSym('ite', [tSym('dig.isZero', [tSym('dig.mod', [dig(a), dig(2)])]), tLit('even'), tLit('odd')]);
+      }
       return tSym('ite', [
         tSym('nat.eq', [tSym('nat.mod', [nat(a), nat(2)]), tSym('nat.z')]),
         tLit('even'),
         tLit('odd')
       ]);
     case 'factor':
+      if ((a > POSITIONAL_CUTOFF || b > POSITIONAL_CUTOFF) && validPos(a, b)) {
+        if (a === 0) return DIG_UNDEFINED;
+        return tSym('ite', [tSym('dig.isZero', [tSym('dig.mod', [dig(b), dig(a)])]), tLit('yes'), tLit('no')]);
+      }
       return tSym('ite', [
         tSym('nat.eq', [tSym('nat.mod', [nat(b), nat(a)]), tSym('nat.z')]),
         tLit('yes'),
@@ -94,10 +139,16 @@ function termFor(drill: string, args: DSLValue[]): Term | null {
       // REVIEW FIX (C2): only exact percentages derive — nat.div would
       // truncate "13 percent of 20" to 2 instead of declining.
       if (!Number.isFinite(a) || !Number.isFinite(b) || (a * b) % 100 !== 0) return null;
+      if ((a > POSITIONAL_CUTOFF || b > POSITIONAL_CUTOFF || a * b > 400) && validPos(a, b)) {
+        return tSym('dig.div', [tSym('dig.mul', [dig(a), dig(b)]), dig(100)]);
+      }
       return tSym('nat.div', [tSym('nat.mul', [nat(a), nat(b)]), nat(100)]);
     case 'exponent':
       return tSym('nat.pow', [nat(a), nat(b)]);
     case 'square':
+      if (a > 20 && validPos(a)) {
+        return tSym('dig.mul', [dig(a), dig(a)]);
+      }
       return tSym('nat.mul', [nat(a), nat(a)]);
     case 'square-root':
       // REVIEW FIX (C2): the induced search derives the FLOOR root; only
@@ -121,6 +172,12 @@ function termFor(drill: string, args: DSLValue[]): Term | null {
       // 10/100 only; any even positive target would be ℕ-safe, anything
       // else declines.
       if (!Number.isFinite(b) || b <= 0 || b % 2 !== 0) return null;
+      if ((a > POSITIONAL_CUTOFF || b > POSITIONAL_CUTOFF) && validPos(a, b)) {
+        return tSym('dig.mul', [
+          tSym('dig.div', [tSym('dig.add', [dig(a), dig(b / 2)]), dig(b)]),
+          dig(b)
+        ]);
+      }
       // round(a / to) * to == ((a + to/2) div to) * to — all ℕ-safe.
       return tSym('nat.mul', [
         tSym('nat.div', [tSym('nat.add', [nat(a), nat(b / 2)]), nat(b)]),
@@ -131,10 +188,16 @@ function termFor(drill: string, args: DSLValue[]): Term | null {
     case 'lcm':
       return tSym('nat.div', [tSym('nat.mul', [nat(a), nat(b)]), gcdTerm(nat(a), nat(b))]);
     case 'absolute-value': {
+      if (Math.abs(a) > POSITIONAL_CUTOFF && Number.isInteger(a) && Math.abs(a) <= MAX_POSITIONAL_INT) {
+        return a >= 0 ? tSym('dig.nonEmpty', [dig(a)]) : tSym('int.abs', [tSym('int.neg', [dig(-a)])]);
+      }
       const encoded = a >= 0 ? nat(a) : tSym('int.neg', [nat(-a)]);
       return tSym('int.abs', [encoded]);
     }
     case 'temperature': {
+      if (Math.abs(a) > POSITIONAL_CUTOFF && Number.isInteger(a) && a >= -273 && a <= MAX_POSITIONAL_INT) {
+        return a >= 0 ? tSym('dig.add', [dig(a), dig(273)]) : tSym('dig.sub', [dig(273), dig(-a)]);
+      }
       const celsius = a >= 0 ? nat(a) : tSym('int.neg', [nat(-a)]);
       return tSym('int.add', [celsius, nat(273)]);
     }
@@ -146,23 +209,17 @@ function termFor(drill: string, args: DSLValue[]): Term | null {
       // authored in the parser. Until the rule is learned the prompt is
       // underivable and the observer asks.
       return tSym(`conv.${drill}`, [nat(a)]);
-    case 'area':
-      // Measure compositions ride the nat deck directly: area = w × h.
-      return tSym('nat.mul', [nat(a), nat(b)]);
     case 'volume':
+      if ((a > POSITIONAL_CUTOFF || b > POSITIONAL_CUTOFF || c > POSITIONAL_CUTOFF || a * b * c > 400) && validPos(a, b, c)) {
+        return tSym('dig.mul', [tSym('dig.mul', [dig(a), dig(b)]), dig(c)]);
+      }
       return tSym('nat.mul', [tSym('nat.mul', [nat(a), nat(b)]), nat(c)]);
-    case 'density':
-    case 'speed':
-      // REVIEW FIX (C2): the generators build composite quantities that
-      // divide exactly; a typed prompt that does not ("10 grams filling 3
-      // cubic centimeters") must decline — nat.div would truncate.
-      if (!Number.isFinite(a) || !Number.isFinite(b) || b === 0 || a % b !== 0) return null;
-      return tSym('nat.div', [nat(a), nat(b)]);
-    case 'force':
-      return tSym('nat.mul', [nat(a), nat(b)]);
     case 'solve-x-add':
-      // x + c = r: the inert constructors keep the equation intact for
-      // the inverse-operation rules (see rules/alg.ts).
+      if ((a > POSITIONAL_CUTOFF || b > POSITIONAL_CUTOFF) && validPos(a, b)) {
+        return tSym('alg.solve', [
+          tSym('eq.rel', [tSym('eq.dplus', [tSym('var.x'), dig(a)]), dig(b)])
+        ]);
+      }
       return tSym('alg.solve', [
         tSym('eq.rel', [tSym('eq.plus', [tSym('var.x'), nat(a)]), nat(b)])
       ]);
@@ -170,6 +227,11 @@ function termFor(drill: string, args: DSLValue[]): Term | null {
       // REVIEW FIX (C2): "If 3 * x = 10" has no integer solution — nat.div
       // would speak the truncated 3 as exact. Decline instead.
       if (!Number.isFinite(a) || !Number.isFinite(b) || a === 0 || b % a !== 0) return null;
+      if ((a > POSITIONAL_CUTOFF || b > POSITIONAL_CUTOFF) && validPos(a, b)) {
+        return tSym('alg.solve', [
+          tSym('eq.rel', [tSym('eq.dtimes', [dig(a), tSym('var.x')]), dig(b)])
+        ]);
+      }
       return tSym('alg.solve', [
         tSym('eq.rel', [tSym('eq.times', [nat(a), tSym('var.x')]), nat(b)])
       ]);
@@ -179,11 +241,91 @@ function termFor(drill: string, args: DSLValue[]): Term | null {
 }
 
 /**
+ * Phase 6A: Natural arithmetic phrasing ("divided by", "÷", "times", "×",
+ * "plus", "minus", "%") and explicit decimal arithmetic lowered directly to
+ * digit-backed rationals (`rat.dq` / `rat.dgcd`). Preserves C2 integer
+ * exactness guards on integer-only division and percentage prompts.
+ */
+function parseExtendedArithmeticPrompt(text: string): ParsedRewritePrompt | null {
+  // 1. Explicit decimal or `%`-shorthand percentage: "What is 12.5% of 80?" or "What is 25% of 1600?"
+  const pctHit = /^what is (\d+(?:\.\d+)?)\s*(%|percent) of (\d+(?:\.\d+)?)\??$/i.exec(text);
+  if (pctHit !== null) {
+    const rawA = pctHit[1];
+    const sym = pctHit[2];
+    const rawB = pctHit[3];
+    const hasDecimal = rawA.includes('.') || rawB.includes('.');
+    if (hasDecimal) {
+      const ra = rationalFromDecimal(rawA);
+      const rb = rationalFromDecimal(rawB);
+      const ta = ra !== null ? ratTerm(ra) : null;
+      const tb = rb !== null ? ratTerm(rb) : null;
+      const t100 = ratTerm(rational(100, 1));
+      if (ta !== null && tb !== null && t100 !== null) {
+        return {
+          drill: 'percent',
+          term: tSym('rat.div', [tSym('rat.mul', [ta, tb]), t100]),
+          fuel: POSITIONAL_FUEL
+        };
+      }
+    } else if (sym === '%') {
+      const a = Number(rawA);
+      const b = Number(rawB);
+      const term = termFor('percent', [a, b]);
+      if (term !== null) return { drill: 'percent', term, fuel: POSITIONAL_FUEL };
+    }
+  }
+
+  // 2. Binary arithmetic with natural English operators, Unicode symbols, or explicit decimals.
+  const binHit =
+    /^what is (\d+(?:\.\d+)?)\s*(\+|plus|-|minus|\*|×|times|multiplied by|\/|÷|divided by)\s*(\d+(?:\.\d+)?)\??$/i.exec(
+      text
+    );
+  if (binHit === null) return null;
+  const rawA = binHit[1];
+  const op = binHit[2].toLowerCase();
+  const rawB = binHit[3];
+  const hasDecimal = rawA.includes('.') || rawB.includes('.');
+
+  if (hasDecimal) {
+    const ra = rationalFromDecimal(rawA);
+    const rb = rationalFromDecimal(rawB);
+    const ta = ra !== null ? ratTerm(ra) : null;
+    const tb = rb !== null ? ratTerm(rb) : null;
+    if (ta === null || tb === null) return null;
+    if (op === '+' || op === 'plus') {
+      return { drill: 'addition', term: tSym('rat.add', [ta, tb]), fuel: POSITIONAL_FUEL };
+    }
+    if (op === '-' || op === 'minus') {
+      return { drill: 'subtraction', term: tSym('rat.sub', [ta, tb]), fuel: POSITIONAL_FUEL };
+    }
+    if (op === '*' || op === '×' || op === 'times' || op === 'multiplied by') {
+      return { drill: 'multiplication', term: tSym('rat.mul', [ta, tb]), fuel: POSITIONAL_FUEL };
+    }
+    if (op === '/' || op === '÷' || op === 'divided by') {
+      return { drill: 'division', term: tSym('rat.div', [ta, tb]), fuel: POSITIONAL_FUEL };
+    }
+    return null;
+  }
+
+  const a = Number(rawA);
+  const b = Number(rawB);
+  if (!validPos(a, b)) return null;
+  let drill: string | null = null;
+  if (op === '+' || op === 'plus') drill = 'addition';
+  else if (op === '-' || op === 'minus') drill = 'subtraction';
+  else if (op === '*' || op === '×' || op === 'times' || op === 'multiplied by') drill = 'multiplication';
+  else if (op === '/' || op === '÷' || op === 'divided by') drill = 'division';
+  if (drill === null) return null;
+  const term = termFor(drill, [a, b]);
+  return term === null ? null : { drill, term, fuel: POSITIONAL_FUEL };
+}
+
+/**
  * Lift a prompt into the engine's term language. Null = unparseable or
  * outside the rewrite domain — the caller falls through.
  */
 export function parseRewritePrompt(prompt: string, world?: StoryWorld): ParsedRewritePrompt | null {
-  const text = prompt.trim();
+  const text = normalizeNumericGrouping(prompt.trim());
   const logic = parseLogicDrillFromText(text);
   if (logic !== null) return { drill: logic.drill, term: logic.term, fuel: RULE_DEFAULT_FUEL };
   const drills = [
@@ -224,8 +366,22 @@ export function parseRewritePrompt(prompt: string, world?: StoryWorld): ParsedRe
     if (args === null) continue;
     const term = termFor(drill, args);
     if (term === null) continue;
-    return { drill, term, fuel: FAMILY_FUEL[drill] ?? RULE_DEFAULT_FUEL };
+    const isPositional =
+      term.t === 'sym' &&
+      (term.head.startsWith('dig.') ||
+        (term.head === 'alg.solve' &&
+          term.args[0]?.t === 'sym' &&
+          term.args[0].args[0]?.t === 'sym' &&
+          term.args[0].args[0].head.startsWith('eq.d')) ||
+        (term.head === 'ite' && term.args[0]?.t === 'sym' && term.args[0].head.startsWith('dig.')));
+    return {
+      drill,
+      term,
+      fuel: isPositional ? POSITIONAL_FUEL : (FAMILY_FUEL[drill] ?? RULE_DEFAULT_FUEL)
+    };
   }
+  const extended = parseExtendedArithmeticPrompt(text);
+  if (extended !== null) return extended;
   // THE STORY-STATE ENGINE (TASKS #64) — a word problem read as a state:
   // quantities with nouns, owners and roles (gained, lost, a later state, a
   // rate), a question kind (total, residual, start, change, difference,
@@ -252,11 +408,12 @@ export function parseRewritePrompt(prompt: string, world?: StoryWorld): ParsedRe
   if (GENERAL_STORY_PARSER_ENABLED) {
     const story = parseGeneralStory(text);
     if (story !== null) {
-      const term =
-        story.kind === 'add'
-          ? tSym('nat.add', [natFromDecimal(story.a), natFromDecimal(story.b)])
-          : tSym('nat.mul', [natFromDecimal(story.a), natFromDecimal(story.b)]);
-      return { drill: story.kind === 'add' ? 'word-problem-add' : 'word-problem-mul', term, fuel: RULE_DEFAULT_FUEL };
+      const drillName = story.kind === 'add' ? 'word-problem-add' : 'word-problem-mul';
+      const term = termFor(drillName, [story.a, story.b]);
+      if (term !== null) {
+        const isPos = term.t === 'sym' && term.head.startsWith('dig.');
+        return { drill: drillName, term, fuel: isPos ? POSITIONAL_FUEL : RULE_DEFAULT_FUEL };
+      }
     }
   }
   return null;

@@ -33,10 +33,46 @@ import {
   VERIFY_UNLOCK_THRESHOLD,
   matchesCue
 } from './support';
+import {
+  discoverKirchhoffCuriosityQuestions,
+  rankKirchhoffCuriosityCandidates,
+  type KirchhoffCuriosityCandidate,
+  type RankedKirchhoffQuestion
+} from '../kirchhoffClosure';
 
 export function MotivationMixin<TBase extends Constructor<TeacherAgentCore & CrossFacultyApi>>(Base: TBase) {
   return class MotivationFaculty extends Base {
     protected driveTemperatureLaw: 'linear' | 'dark-trap' = 'linear';
+    protected curiosityPolicy: 'kirchhoff' | 'deficit' = 'kirchhoff';
+
+    /** Select `'kirchhoff'` (E[ΔH_Kirchhoff] active closure) or `'deficit'` (legacy encounter/miss order). */
+    setCuriosityPolicy(policy: 'kirchhoff' | 'deficit'): void {
+      this.curiosityPolicy = policy;
+    }
+
+    curiosityPolicyView(): 'kirchhoff' | 'deficit' {
+      return this.curiosityPolicy;
+    }
+
+    /** Rank explicit or auto-discovered curiosity questions by expected Kirchhoff closure entropy reduction. */
+    rankCuriosityByKirchhoff(
+      candidates?: readonly KirchhoffCuriosityCandidate[],
+      concepts?: ReadonlySet<string>
+    ): RankedKirchhoffQuestion[] {
+      if (candidates !== undefined) {
+        return rankKirchhoffCuriosityCandidates({
+          relations: this.relations(),
+          negations: this.negations,
+          candidates,
+          concepts
+        });
+      }
+      return discoverKirchhoffCuriosityQuestions({
+        relations: this.relations(),
+        negations: this.negations,
+        concepts
+      });
+    }
 
     /** Select `'linear'` (legacy T_MIN=0.05 floor) or `'dark-trap'` (`T(0)=0` quadratic-zero absorbing state). */
     setTemperatureLaw(law: 'linear' | 'dark-trap'): void {
@@ -366,6 +402,20 @@ export function MotivationMixin<TBase extends Constructor<TeacherAgentCore & Cro
           if (state !== undefined && state.word.definition.trim().length === 0) {
             this.curiosityAsked.add(`word:${word}`);
             return `Can you teach me about "${word}"?`;
+          }
+        }
+      }
+
+      // 3. Phase 7B: Kirchhoff closure curiosity — bridge disconnected taxonomic
+      //    sub-hubs onto property-rich super-hubs ordered by E[ΔH_Kirchhoff].
+      if (this.curiosityPolicy === 'kirchhoff') {
+        const ranked = this.rankCuriosityByKirchhoff();
+        for (const item of ranked) {
+          if (item.expectedBitsGain <= 0) break;
+          const askKey = `kirchhoff:${item.subject}\u0000${item.predicate}\u0000${item.object}`;
+          if (!this.curiosityAsked.has(askKey)) {
+            this.curiosityAsked.add(askKey);
+            return item.question;
           }
         }
       }

@@ -101,6 +101,7 @@ const SEED = Math.floor(numeric(process.env.OBSERVER_SEED ?? arg('--seed', '0'),
 const CHAPERONE_ENDPOINT = process.env.OBSERVER_CHAPERONE_ENDPOINT ?? arg('--chaperone-endpoint', '');
 const CHAPERONE_KEY = process.env.OBSERVER_CHAPERONE_KEY ?? arg('--chaperone-key', '');
 const CHAPERONE_MODEL = process.env.OBSERVER_CHAPERONE_MODEL ?? arg('--chaperone-model', '');
+const CHAPERONE_FAST_MODEL = process.env.OBSERVER_CHAPERONE_FAST_MODEL ?? arg('--chaperone-fast-model', '');
 const RESEARCH_TOPICS = process.env.OBSERVER_RESEARCH_TOPICS === '1' || process.argv.includes('--research-topics');
 const TRAIN = !process.argv.includes('--no-train');
 // SQLITE IS THE DEFAULT since 2026-09-10 (it was written, tested, and then
@@ -173,7 +174,15 @@ async function main(): Promise<void> {
     corpusDir: CORPUS.length > 0 ? CORPUS : undefined,
     curriculumEvery: CURRICULUM_EVERY,
     curriculumBudget: CURRICULUM_BUDGET,
-    chaperone: CHAPERONE_ENDPOINT.length > 0 ? { endpoint: CHAPERONE_ENDPOINT, apiKey: CHAPERONE_KEY, model: CHAPERONE_MODEL } : undefined
+    chaperone:
+      CHAPERONE_ENDPOINT.length > 0
+        ? {
+            endpoint: CHAPERONE_ENDPOINT,
+            apiKey: CHAPERONE_KEY,
+            model: CHAPERONE_MODEL,
+            ...(CHAPERONE_FAST_MODEL.length > 0 ? { fastModel: CHAPERONE_FAST_MODEL } : {})
+          }
+        : undefined
   });
 
   // THE PORT OPENS BEFORE THE MODEL IS READY. Boot reads the whole record
