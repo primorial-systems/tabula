@@ -86,6 +86,8 @@ import { WordLoopMixin } from './agent/wordloop';
 import { CreativeMixin } from './agent/creative';
 import { PersistenceMixin } from './agent/persistence';
 import type { SoundnessStore } from './soundness';
+import { DivisorHasseLattice } from './hasseLattice';
+import { kirchhoffClosureEntropy, type KirchhoffClosureSummary } from './kirchhoffClosure';
 import { article } from './textUtils';
 import type { Rational } from './rules/rat';
 import type { Conjecture } from './science/conjecture';
@@ -286,6 +288,22 @@ export class TeacherAgent extends TeacherAgentComposed {
   /** Read-only view of proposed, supported, promoted, and refuted conjectures. */
   conjecturesView(): readonly Conjecture[] {
     return [...this.conjectureLedger];
+  }
+
+  /** SurfaceOS Tier-1 exact prime-divisor Hasse taxonomic lattice over active `is-a` edges. */
+  taxonomicLattice(): DivisorHasseLattice {
+    return new DivisorHasseLattice(this.relations(), deniedFromNegations(this.negations));
+  }
+
+  /** SurfaceOS Tier-1 Kirchhoff/Kron effective-resistance inferential closure entropy. */
+  kirchhoffEntropy(concepts?: ReadonlySet<string>): KirchhoffClosureSummary {
+    const words = [...this.states.values()].map((s) => ({ word: s.word.word, definition: s.word.definition }));
+    return kirchhoffClosureEntropy({
+      words,
+      relations: this.relations(),
+      negations: this.negationsList(),
+      concepts
+    });
   }
 
   /** Task 103 (Port 1): `LearnedScales` from active induced/compiled conversion rules & taught scales. */

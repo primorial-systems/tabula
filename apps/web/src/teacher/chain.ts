@@ -1,4 +1,5 @@
 import type { Relation, RelationPredicate } from './relations';
+import { DivisorHasseLattice } from './hasseLattice';
 
 /**
  * CHAINING — reasoning as a short walk over relational traces.
@@ -340,30 +341,46 @@ export function analogyGuess(
   const subjectParents = subjectEdges.filter((r) => r.predicate === 'is-a').map((r) => r.object);
   if (subjectParents.length === 0) return null;
 
-  const pairKey = (r: { predicate: RelationPredicate; object: string }): string =>
+  const nonIsAKey = (r: { predicate: RelationPredicate; object: string }): string =>
     `${r.predicate}\u0000${r.object}`;
-  const subjectSet = new Set(subjectEdges.map(pairKey));
+  const subjectSet = new Set(subjectEdges.map(nonIsAKey));
+  const subjectNonIsASet = new Set(subjectEdges.filter((r) => r.predicate !== 'is-a').map(nonIsAKey));
+  const lattice = new DivisorHasseLattice(relations, denied);
 
-  let best: AnalogyGuess | null = null;
+  let best: (AnalogyGuess & { rankScore: number }) | null = null;
   for (const [peer, peerRaw] of index.bySubject.entries()) {
     if (peer === subject) continue;
     const peerEdges = peerRaw.filter((r) => !denied(peer, r.predicate, r.object));
-    const sharedParentEdge = peerEdges.find(
-      (r) => r.predicate === 'is-a' && subjectParents.includes(r.object)
-    );
-    if (sharedParentEdge === undefined) continue;
+    // Direct shared parent OR multi-hop Lowest Common Ancestor via DivisorHasseLattice.
+    const directShared = peerEdges.find((r) => r.predicate === 'is-a' && subjectParents.includes(r.object));
+    const lcas = directShared !== undefined ? [directShared.object] : lattice.lowestCommonAncestors(subject, peer);
+    const sharedAncestor = lcas.find((anc) => anc !== subject && anc !== peer);
+    if (sharedAncestor === undefined) continue;
 
-    // Require genuine shared feature bundle (Jaccard >= 0.4 with >= 2 shared
-    // features), so bare siblings sharing ONLY one is-a parent do not trigger
-    // promiscuous guesses unless they also share another relational feature.
-    const peerSet = new Set(peerEdges.map(pairKey));
+    // Require genuine shared feature bundle:
+    //   - if sharing a direct 1-hop parent: >= 2 total shared edges and Jaccard >= 0.4;
+    //   - if sharing a multi-hop Hasse LCA: >= 2 shared non-is-a features and feature Jaccard >= 0.4.
+    const peerSet = new Set(peerEdges.map(nonIsAKey));
+    const peerNonIsASet = new Set(peerEdges.filter((r) => r.predicate !== 'is-a').map(nonIsAKey));
     let intersection = 0;
     for (const k of subjectSet) {
       if (peerSet.has(k)) intersection += 1;
     }
-    if (intersection < 2) continue;
-    const union = subjectSet.size + peerSet.size - intersection;
-    const jaccard = union === 0 ? 0 : intersection / union;
+    let nonIsAIntersection = 0;
+    for (const k of subjectNonIsASet) {
+      if (peerNonIsASet.has(k)) nonIsAIntersection += 1;
+    }
+    if (directShared !== undefined) {
+      if (intersection < 2) continue;
+    } else if (nonIsAIntersection < 2) {
+      continue;
+    }
+    const union =
+      directShared !== undefined
+        ? subjectSet.size + peerSet.size - intersection
+        : subjectNonIsASet.size + peerNonIsASet.size - nonIsAIntersection;
+    const jaccard =
+      union === 0 ? 0 : (directShared !== undefined ? intersection : nonIsAIntersection) / union;
     if (jaccard < 0.4) continue;
 
     const matching = peerEdges.find(
@@ -374,21 +391,39 @@ export function analogyGuess(
     );
     if (matching === undefined) continue;
 
-    if (best === null || jaccard > best.jaccard || (jaccard === best.jaccard && peer < best.analogue)) {
+    const subjChain = isAPaths(relations, subject, sharedAncestor, denied)[0]?.nodes ?? null;
+    const peerChain = isAPaths(relations, peer, sharedAncestor, denied)[0]?.nodes ?? null;
+    if (subjChain === null || peerChain === null) continue;
+
+    const taxSim = lattice.similarity(subject, peer);
+    const rankScore = 0.75 * jaccard + 0.25 * taxSim;
+
+    if (
+      best === null ||
+      rankScore > best.rankScore ||
+      (rankScore === best.rankScore && peer < best.analogue)
+    ) {
+      const supportingEdges: Array<{ subject: string; predicate: RelationPredicate; object: string }> = [];
+      for (let i = 0; i + 1 < subjChain.length; i += 1) {
+        supportingEdges.push({ subject: subjChain[i], predicate: 'is-a', object: subjChain[i + 1] });
+      }
+      for (let i = 0; i + 1 < peerChain.length; i += 1) {
+        supportingEdges.push({ subject: peerChain[i], predicate: 'is-a', object: peerChain[i + 1] });
+      }
+      supportingEdges.push({ subject: peer, predicate, object: matching.object });
       best = {
         subject,
         predicate,
         object: matching.object,
         analogue: peer,
-        sharedParent: sharedParentEdge.object,
+        sharedParent: sharedAncestor,
         jaccard,
-        supportingEdges: [
-          { subject, predicate: 'is-a', object: sharedParentEdge.object },
-          { subject: peer, predicate: 'is-a', object: sharedParentEdge.object },
-          { subject: peer, predicate, object: matching.object }
-        ]
+        supportingEdges,
+        rankScore
       };
     }
   }
-  return best;
+  if (best === null) return null;
+  const { rankScore: _unused, ...cleanGuess } = best;
+  return cleanGuess;
 }

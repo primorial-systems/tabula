@@ -16,6 +16,7 @@ import {
   computeDrives,
   chooseBehavior,
   behaviorTemperature,
+  darkTrapBehaviorTemperature,
   updateDriveWeight,
   ARCHETYPAL_BEHAVIORS,
   type DriveSignals,
@@ -35,6 +36,16 @@ import {
 
 export function MotivationMixin<TBase extends Constructor<TeacherAgentCore & CrossFacultyApi>>(Base: TBase) {
   return class MotivationFaculty extends Base {
+    protected driveTemperatureLaw: 'linear' | 'dark-trap' = 'linear';
+
+    /** Select `'linear'` (legacy T_MIN=0.05 floor) or `'dark-trap'` (`T(0)=0` quadratic-zero absorbing state). */
+    setTemperatureLaw(law: 'linear' | 'dark-trap'): void {
+      this.driveTemperatureLaw = law;
+    }
+
+    temperatureLawView(): 'linear' | 'dark-trap' {
+      return this.driveTemperatureLaw;
+    }
 
     /**
      * Record an utterance the observer could not answer (a GAP). Gaps are
@@ -238,8 +249,20 @@ export function MotivationMixin<TBase extends Constructor<TeacherAgentCore & Cro
      */
     arbitrateReply(utterance: string, options: readonly BehaviorOption[]): ReplyArbitration {
       const drives = this.drives(utterance);
-      const chosen = chooseBehavior(drives, options, this.behaviorWeights, this.availableBehaviors(), this.arbitrationRng) ?? options[0];
-      return { options: [...options], chosen, temperature: behaviorTemperature(drives), drives };
+      const temperature =
+        this.driveTemperatureLaw === 'dark-trap'
+          ? darkTrapBehaviorTemperature(drives)
+          : behaviorTemperature(drives);
+      const chosen =
+        chooseBehavior(
+          drives,
+          options,
+          this.behaviorWeights,
+          this.availableBehaviors(),
+          this.arbitrationRng,
+          this.driveTemperatureLaw
+        ) ?? options[0];
+      return { options: [...options], chosen, temperature, drives };
     }
 
     /** Drive-weighted choice between the possible next behaviors. The

@@ -358,3 +358,11 @@ export function describeEntropy(report: NetworkEntropyReport, previous?: Network
 
 const round = (x: number): number => Math.round(x * 1000) / 1000;
 const signed = (x: number): string => `${x >= 0 ? '+' : ''}${round(x)}`;
+
+export {
+  kirchhoffClosureEntropy,
+  kronEffectiveResistance,
+  effectiveConductance,
+  Chiral108GraphLayer,
+  type KirchhoffClosureSummary
+} from './kirchhoffClosure';

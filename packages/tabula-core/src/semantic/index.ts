@@ -125,6 +125,21 @@ export {
 } from './SlowContextField';
 export type { SlowContextFieldOptions } from './SlowContextField';
 
+// SurfaceOS Open-Core Tier-1 Port: pairwise-coprime CRT episodic ring memory
+export {
+  PrimorialRingSSM,
+  PrimorialVectorRingSSM,
+  primorialHorizon,
+  encodeTopicVector,
+  DEFAULT_PRIMORIAL_PERIODS
+} from './PrimorialRingSSM';
+export type {
+  PrimorialRingSnapshot,
+  PrimorialVectorRingOptions,
+  PrimorialVectorRingSnapshot,
+  LagProbeResult
+} from './PrimorialRingSSM';
+
 // Relational VSA/HRR binding (role–filler traces for graded inference)
 export { RelationalHologram, fnv1a } from './RelationalHologram';
 export type { RelationalHologramOptions, RoleFillerPair, HologramCandidate } from './RelationalHologram';

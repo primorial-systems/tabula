@@ -22,6 +22,7 @@
  */
 
 import { tokenizeText, isContentWord, singularize } from './context';
+import { PrimorialVectorRingSSM, type PrimorialVectorRingSnapshot } from '@primorial/tabula-core';
 
 export type EpisodicFactKind = 'user-fact' | 'vocabulary' | 'topic' | 'time';
 
@@ -56,6 +57,8 @@ export interface RememberedFact {
   salience: number;
   /** Always true: a retrieved entry IS a remembered fact. */
   remembered: true;
+  /** Exact turn lag localized from the pairwise-coprime CRT episodic ring when confident. */
+  estimatedTurnLag?: number;
 }
 
 export interface EpisodicTurnResult {
@@ -273,6 +276,7 @@ export interface EpisodicMemorySnapshot {
   topicCounters: Array<{ topic: string; count: number; sessions: string[]; sessionCount: number; lastSeenAt: number }>;
   sessionId: string | null;
   lastTurnAt: number | null;
+  temporalRing?: PrimorialVectorRingSnapshot;
 }
 
 interface TopicCounter {
@@ -286,6 +290,7 @@ interface TopicCounter {
 export class EpisodicMemory {
   private readonly facts = new Map<string, EpisodicFact>();
   private readonly topicCounters = new Map<string, TopicCounter>();
+  private readonly temporalRing = new PrimorialVectorRingSSM({ dim: 64 });
   private sessionId: string | null = null;
   private lastTurnAt: number | null = null;
 
@@ -348,6 +353,13 @@ export class EpisodicMemory {
       stored.push(fact);
     }
 
+    // Imprint the turn's content words into the bounded 41×64 CRT temporal ring
+    // (30,030-turn alias-free lag horizon, zero raw transcript storage),
+    // gating salient episodic events at 1.0 and routine chatter at 0.08.
+    const ringTokens = [...new Set(tokenizeText(trimmed).map(singularize).filter(isContentWord))];
+    const writeGate = stored.length > 0 || touched.length > 0 ? 1.0 : 0.08;
+    this.temporalRing.stepTokens(ringTokens, writeGate);
+
     return { stored, touched, sessionStarted, gapMs };
   }
 
@@ -392,12 +404,30 @@ export class EpisodicMemory {
     }
     candidates.sort((a, b) => b.relevance - a.relevance);
     const topK = options.topK ?? 3;
-    return candidates.slice(0, topK).map(({ fact, relevance }) => ({
-      fact,
-      relevance,
-      salience: salienceOf(fact, now),
-      remembered: true as const
-    }));
+    return candidates.slice(0, topK).map(({ fact, relevance }) => {
+      const probe =
+        fact.topics.length > 0 && this.temporalRing.stepCount > 0
+          ? this.temporalRing.probeTokenLag(fact.topics, Math.min(512, this.temporalRing.stepCount), 2)
+          : null;
+      const estimatedTurnLag =
+        probe !== null && probe.bestScore >= 0.35 && probe.margin >= 0.12 ? probe.bestLag : undefined;
+      return {
+        fact,
+        relevance,
+        salience: salienceOf(fact, now),
+        remembered: true as const,
+        ...(estimatedTurnLag !== undefined ? { estimatedTurnLag } : {})
+      };
+    });
+  }
+
+  /** Estimate how many user turns ago a topic or phrase was discussed using the CRT coprime ring. */
+  estimateTopicTurnLag(topicOrUtterance: string, maxLag = 512): { lag: number; score: number; margin: number } | null {
+    const tokens = [...new Set(tokenizeText(topicOrUtterance).map(singularize).filter(isContentWord))];
+    if (tokens.length === 0 || this.temporalRing.stepCount === 0) return null;
+    const probe = this.temporalRing.probeTokenLag(tokens, maxLag, 2);
+    if (probe === null || probe.bestScore < 0.35) return null;
+    return { lag: probe.bestLag, score: probe.bestScore, margin: probe.margin };
   }
 
   /** Every stored fact (read-only — introspection/UI). */
@@ -462,7 +492,8 @@ export class EpisodicMemory {
         sessions: [...counter.sessions]
       })),
       sessionId: this.sessionId,
-      lastTurnAt: this.lastTurnAt
+      lastTurnAt: this.lastTurnAt,
+      temporalRing: this.temporalRing.snapshot()
     };
   }
 
@@ -494,6 +525,10 @@ export class EpisodicMemory {
     }
     this.sessionId = typeof snapshot.sessionId === 'string' ? snapshot.sessionId : null;
     this.lastTurnAt = typeof snapshot.lastTurnAt === 'number' ? snapshot.lastTurnAt : null;
+    this.temporalRing.reset();
+    if (snapshot.temporalRing !== undefined) {
+      this.temporalRing.restore(snapshot.temporalRing);
+    }
   }
 
   // ── internals ────────────────────────────────────────────────────────────

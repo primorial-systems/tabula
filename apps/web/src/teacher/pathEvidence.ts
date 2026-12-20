@@ -30,6 +30,7 @@ import { isAPaths, isAEdgeStrength } from './chain';
 import type { DeniedClaim, IsAPath } from './chain';
 import type { Relation } from './relations';
 import type { HedgeWord } from './corroboration';
+import { kronEffectiveResistance } from './kirchhoffClosure';
 
 /** One claim's reading over its is-a paths. */
 export interface PathEvidence {
@@ -43,6 +44,10 @@ export interface PathEvidence {
   singlePath: boolean;
   /** The weakest edge strength on the strongest path (absent paths = 1). */
   weakestEdge: number;
+  /** Exact Kron/Kirchhoff effective resistance across the active `is-a` corridor. */
+  effectiveResistance: number;
+  /** Effective conductance `1 / effectiveResistance` (`0` when unreachable). */
+  effectiveConductance: number;
 }
 
 /**
@@ -71,7 +76,23 @@ export function pathEvidence(
       );
     }
   }
-  return { paths, mass, count: paths.length, singlePath: paths.length === 1, weakestEdge };
+  const effectiveResistance =
+    paths.length === 0 ? Infinity : kronEffectiveResistance(relations, subject, target, denied);
+  const effectiveConductance =
+    Number.isFinite(effectiveResistance) && effectiveResistance > 0
+      ? 1 / effectiveResistance
+      : effectiveResistance === 0
+        ? Infinity
+        : 0;
+  return {
+    paths,
+    mass,
+    count: paths.length,
+    singlePath: paths.length === 1,
+    weakestEdge,
+    effectiveResistance,
+    effectiveConductance
+  };
 }
 
 /** The hedge verdict's thresholds (§5 tuning constants). */

@@ -128,7 +128,8 @@ export function chooseBehavior(
   options: readonly BehaviorOption[],
   weights: BehaviorWeights = {},
   available: ReadonlySet<BehaviorOption> = new Set(ARCHETYPAL_BEHAVIORS),
-  rng?: (() => number) | null
+  rng?: (() => number) | null,
+  temperatureLaw: 'linear' | 'dark-trap' = 'linear'
 ): BehaviorOption | null {
   const scores: Array<[BehaviorOption, number]> = options.map((option) => {
     if (!available.has(option)) return [option, -Infinity];
@@ -156,24 +157,28 @@ export function chooseBehavior(
     }
   });
 
-  // Boltzmann sampling at the drive temperature (M4) — only with an rng.
+  // Boltzmann sampling at the drive temperature (M4) — only with an rng
+  // and strictly positive temperature (at Dark-Trap T = 0, exact argmax holds).
   if (rng !== undefined && rng !== null) {
     const viable = scores.filter(([, score]) => Number.isFinite(score));
     if (viable.length === 0) return null;
-    const temperature = behaviorTemperature(drives);
-    const maxScore = Math.max(...viable.map(([, score]) => score));
-    let total = 0;
-    const masses = viable.map(([, score]) => {
-      const mass = Math.exp((score - maxScore) / temperature);
-      total += mass;
-      return mass;
-    });
-    let draw = rng() * total;
-    for (let i = 0; i < viable.length; i += 1) {
-      draw -= masses[i];
-      if (draw <= 0) return viable[i][0];
+    const temperature =
+      temperatureLaw === 'dark-trap' ? darkTrapBehaviorTemperature(drives) : behaviorTemperature(drives);
+    if (temperature > 1e-12) {
+      const maxScore = Math.max(...viable.map(([, score]) => score));
+      let total = 0;
+      const masses = viable.map(([, score]) => {
+        const mass = Math.exp((score - maxScore) / temperature);
+        total += mass;
+        return mass;
+      });
+      let draw = rng() * total;
+      for (let i = 0; i < viable.length; i += 1) {
+        draw -= masses[i];
+        if (draw <= 0) return viable[i][0];
+      }
+      return viable[viable.length - 1][0];
     }
-    return viable[viable.length - 1][0];
   }
 
   let best: BehaviorOption | null = null;
@@ -210,4 +215,41 @@ export function updateDriveWeight(
   const clamped = Math.max(floor, Math.min(BEHAVIOR_WEIGHT_CEILING, next));
   weights[option] = clamped;
   return clamped;
+}
+
+// ── SurfaceOS Open-Core Tier-1 Port: DarkTrap Absorbing-State Temperature ──
+
+export const DARK_TRAP_ALPHA_DEFAULT = 1.25;
+export const DARK_TRAP_UC_DEFAULT = 0.25;
+
+/**
+ * Absorbing-state quadratic-zero agitation law (`DarkTrapOptimizer`, Comm. VIII):
+ *
+ *     T_dark(U) = alpha * U^2 / (U_c + U)
+ *
+ * Vanishes quadratically (`T(0) = 0`, `T'(0) = 0`) at zero uncertainty `U = 0`
+ * (eliminating residual Boltzmann noise / Itô centrifugal expulsion on settled
+ * epistemic states) while saturating smoothly to `BEHAVIOR_TEMPERATURE_MAX`
+ * (`1.0` at `U = 1` for `alpha = 1.25, U_c = 0.25`) under active uncertainty.
+ */
+export function darkTrapTemperature(
+  uncertaintyU: number,
+  alpha = DARK_TRAP_ALPHA_DEFAULT,
+  uC = DARK_TRAP_UC_DEFAULT
+): number {
+  if (!Number.isFinite(uncertaintyU) || uncertaintyU <= 0) return 0;
+  const u = Math.max(0, uncertaintyU);
+  const c = Math.max(1e-9, uC);
+  const raw = (Math.max(0, alpha) * (u * u)) / (c + u);
+  return Math.max(0, Math.min(BEHAVIOR_TEMPERATURE_MAX, raw));
+}
+
+/** Drive-state Dark-Trap temperature over epistemic uncertainty `U = 0.5*(curiosity + novelty)`. */
+export function darkTrapBehaviorTemperature(
+  drives: DriveState,
+  alpha = DARK_TRAP_ALPHA_DEFAULT,
+  uC = DARK_TRAP_UC_DEFAULT
+): number {
+  const u = 0.5 * clamp(drives.curiosity) + 0.5 * clamp(drives.novelty);
+  return darkTrapTemperature(u, alpha, uC);
 }
