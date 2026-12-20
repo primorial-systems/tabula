@@ -1,0 +1,291 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{array}
+\usepackage{graphicx}
+\usepackage{hyperref}
+
+\setlength{\emergencystretch}{2em}
+\newcommand{\code}[1]{\texttt{\hyphenchar\font=`\-#1}}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!70!black,
+  urlcolor=blue!70!black,
+  citecolor=blue!70!black,
+  pdftitle={Tabula: A Moment-Based Associative and Epistemic Learning Architecture with Lean 4 Store-Entailed Soundness, MDL Rule Induction, and Popperian Conjecture-Refutation},
+  pdfauthor={Sebastian Schepis}
+}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}[theorem]{Proposition}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+\title{\textbf{Tabula: A Moment-Based Associative and Epistemic Learning Architecture with Lean~4 Soundness, MDL Rule Induction, and Popperian Refutation:\\[4pt]
+\large Continual Zero-Hallucination Reasoning Across 20,000 Words and 1,935 Gates}}
+
+\author{
+  \textbf{Sebastian Schepis}\\
+  Primorial Systems, Inc.\\
+  \texttt{sschepis@gmail.com} $\cdot$ \url{https://primorialsystems.com}\\
+  \small Open-Source Engine (\texttt{Apache-2.0}): \url{https://github.com/primorial-systems/tabula}\\
+  \small Lean~4 Formal Proofs (\texttt{Apache-2.0}): \url{https://github.com/primorial-systems/primorial-lean}
+}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Pretrained Large Language Models (LLMs) exhibit broad linguistic fluency, yet their weights are frozen at deployment and their decoding conflates calibrated knowledge (\emph{epist\=em\=e}) with ungrounded continuation (\emph{doxa}); conversely, post-deployment ``continual learning'' wrappers typically delegate generation back to an LLM prompt. We introduce \textbf{Tabula} (\texttt{@primorial/tabula-core} and \texttt{@primorial/tabula-web}), a continual symbolic-associative cognitive architecture in which a perturbed $256$-prime coupled-oscillator field, a $128$-dimensional Sedenion Memory Field (SMF), Frequency-Domain Holographic Reduced Representations (FHRR), and a persistent \texttt{SQLite} relation-and-rule store learn continuously under a unified FSRS retrievability-decay law while strictly confining any external or local LLM (\emph{Chaperone}) to schema-validated curriculum proposals and audited grading---never speaking on the observer's behalf.
+
+Every spoken turn is governed by a total, machine-checked honesty contract (\textbf{Store-Entailed Conversational Soundness}, proved with zero \texttt{sorry}s and zero custom axioms in \texttt{Lean~4 + Mathlib4}): every unhedged assertion cites stored exchanges, lexical definitions, unnegated \texttt{is-a} graph derivations, active call-by-value rewrite rules, or explicitly labeled Popperian scientific conjectures (\texttt{mode: 'conjecture'} paired with an experimental falsifier), whereas negative relational assertions (``No'') require explicit confirmed-false records rather than closed-world silence. Extending the substrate with four null-model-gated primitives from \texttt{SurfaceOS}---pairwise-coprime $[2,3,5,7,11,13]$ episodic delay rings (\texttt{PrimorialRingSSM}, $30{,}030$-turn CRT horizon), \texttt{BigInt} prime-LCM Hasse taxonomic codes (\texttt{DivisorHasseLattice}), Kron effective-resistance ($R_{\mathrm{eff}}$) closure with $+18.24\text{ dB}$ \texttt{Chiral108GraphLayer} isolation, and \texttt{DarkTrap} quadratic-zero drive quenching---Tabula achieves \textbf{94.6\%} recall at $20{,}000$ words, \textbf{0\%} moment-settled fuzz false positives (down from $68\%$), \textbf{6/6} one-shot conversational learning shapes, exact positional rational arithmetic up to $10^7$, \textbf{44/44} adversarial honesty probes, and \textbf{476/476} soundness-audited benchmark answers with \textbf{0 dangling} and \textbf{0 unbacked} claims across $1{,}935$ automated tests.
+\end{abstract}
+
+\section{Introduction and Design Principles}
+
+Frozen-parameter LLMs compress a training snapshot into static weights, leaving post-deployment adaptation to context-window retrieval~\cite{lewis2020rag} or destructive gradient fine-tuning. Agent frameworks that claim continual learning routinely invert agency: an external LLM speaks every turn while a vector database serves passive snippets, inheriting the generator's hallucinations and closed-world confabulations.
+
+Tabula constructs the opposite division of labor around a physical hypothesis: \textbf{observation is entropy reduction}~\cite{friston2010free}. A perceiver is perturbed by symbolic stimuli and relaxes toward phase-coherent agreement (a \emph{moment}); understanding places new structure into an existing network so total epistemic uncertainty decreases; reasoning chains entropy-reducing inferences; and forgetting sheds configurations that no longer compress experience. Four engineering invariants govern every module:
+\begin{enumerate}[nosep,leftmargin=1.6em]
+  \item \textbf{Entropy reduction as mechanism, not metaphor:} Storage is surprise-gated, creative composition searches minimum-surprise trajectories, multi-observer councils settle by mutual observation rounds that measurably lower response entropy, and one FSRS retention law decays unused word traces, transition weights, drive biases, and induced rules alike.
+  \item \textbf{Machine-audited store soundness:} The observer declines rather than guesses, asks rather than fabricates, answers ``No'' strictly from confirmed-false evidence, labels single-source hedges and Popperian conjectures explicitly, and audits every spoken assertion against \texttt{auditAnswer}.
+  \item \textbf{Strict inversion of the LLM (\emph{Chaperone}):} An external or local checkpoint (such as \texttt{Qwen4-35B-A3B-Primorial-Gauge-Q4K}) proposes candidate lessons/rules and grades practice, is continuously audited against ground-truth probes (\texttt{graderCheck.ts}), and is progressively out-measured via a Wilson lower-bound handover weight $\lambda \in [0,1)$.
+  \item \textbf{Falsification-first empiricism:} Every architectural proposal is paired with an equal-budget null baseline and an explicit drop criterion; mechanisms that measured at chance (candidate-distribution routing entropy, co-rotating phase frames, query-time shard routing, field-level concept synthesis) are executed as code drops and reported transparently (§\ref{sec:ablations}).
+\end{enumerate}
+
+\section{Associative, Symbolic, and Algebraic Architecture}
+\label{sec:arch}
+
+\subsection{Prime-Oscillator Moment Substrate, Sense Splitting, and Unified Decay}
+
+The core substrate (\texttt{@primorial/tabula-core}) assigns each word in a $20{,}000$-word frequency curriculum ($83.7\%$ shipping with Open English WordNet definitions plus lemmatized closed-class glosses) a collision-free $4$-prime signature over the first $N=256$ primes (Appendix~\ref{sec:scaling} shows larger bases incur $\mathcal{O}(N^2)$ coupling cost for zero recall gain). Polysemous words split under context bimodality (\texttt{senseSplit}) into distinct per-sense $4$-prime nodes, eliminating $109 \to 0$ cross-sense inheritance fabrications and triggering disambiguating questions when context is absent.
+
+Incoming stimuli excite their signature primes in \texttt{PrimeOscillatorField}, which evolves under Kuramoto phase coupling (with an optional Jacobi-accelerated sparse Hebbian coupling $\Delta K_{ij} = \eta a_i a_j C(1 - K_{ij}/K_{\max})$ at $+0.7\%$ tick overhead) and projects via a seeded signed random matrix into a $128$-dimensional \texttt{SedenionMemoryField} (SMF). Crucially, \texttt{CompactMemoryBank} queries memory only \emph{after} $4$ relaxation ticks (or coherence-peak convergence in $2.0$ mean ticks), matching converged moment orientations plus prime overlap (the raw/co-rotating phase order parameter measured at sibling $\text{AUC}=0.495$ and defaults to \texttt{'off'}, §\ref{sec:ablations}).
+
+Every learned store obeys a unified FSRS-style power-law retention schedule~\cite{ebbinghaus1885}:
+\begin{equation}
+  R(S, \Delta t) = \left(1 + \frac{19}{81}\frac{\Delta t}{S}\right)^{-1/2}, \qquad S_{\mathrm{next}}^{\mathrm{hit}} = S \cdot \left(1 + e^{-D/8}\bigl(2 - R(S,\Delta t)\bigr)\right),
+\end{equation}
+seeded at storage time by stimulus surprise ($S_0 = f(\text{surprise})$) so unpredicted facts start above the $1$-day anchor while near-duplicates start below, with lapses collapsing stability to $\mathrm{clamp}(1-R, 0.05, 0.5)\,S$. The identical decay kernel governs word traces, $7$-day conversational traces, $45$-day n-gram composition maps, $90$-day behavioral drive priors, and uncorroborated learned rules (which decay toward hedged speech rather than silent deletion).
+
+\subsection{Conversational Routing Stack, Typed Relations, and MDL Operator Induction}
+
+\texttt{TeacherAgent.chatAnswer} dispatches every utterance through nine deterministic-to-graded tiers inside a single long-lived Node.js + \texttt{node:sqlite} WAL server process (with a thin browser UI holding zero model state):
+\begin{enumerate}[nosep,leftmargin=1.6em]
+  \item \textbf{Deterministic state \& memorized exchanges:} Clock/date/count introspection first, followed by exact-identity memorized exchange recall.
+  \item \textbf{One-shot conversational learning \& world feedback:} Positive declaratives (\emph{``A zebu is a mammal''}) dynamically allocate prime signatures for unseen single-word tokens and store \texttt{'conversation'}-provenance edges---unless they collide with a disjoint \texttt{is-a} branch or confirmed-false negation, which emits a \texttt{relation-conflict} clarification question. Definite negations (\emph{``X is not a Y''}) populate the confirmed-false ledger, and natural-language feedback (\emph{``yes, that's right''} / \emph{``no, that's wrong''}) corroborates or weakens the prior turn's recorded provenance (\texttt{traceIds}, \texttt{edges}, \texttt{ruleIds}).
+  \item \textbf{Symbolic \& FHRR holographic operators:} Precision-extracted, curriculum-authored, and schema-validated Chaperone triples span $15$ predicates (\texttt{is-a}, \texttt{has-part}, \texttt{located-in}, \texttt{made-of}, \texttt{has-property}, \texttt{capable-of}, \texttt{used-for}, \texttt{causes}, \texttt{opposite-of}, \texttt{requires}, \texttt{measured-in}, \texttt{depends-on}, \texttt{defined-as}, \texttt{symbol-for}, \texttt{special-case-of}). When symbolic transitive/inheritance walks are silent, Frequency-Domain HRR~\cite{plate1995hrr} role--filler bundles $H(s) = \sum_k P_k \circledast O_k$ unbind looser content-word extractions to license explicitly hedged answers ($H \ge \tau_{\mathrm{weak}}$), while multi-hop shared-edge analogies surface strictly as confirmation questions (\texttt{meter: 'guessed'}).
+  \item \textbf{MDL-induced operators with relation holes:} Candidate response templates fire iff their Zipf description-length compression clears annotation overhead:
+  \begin{equation}
+    \mathrm{Gain}(\mathcal{T}) = \sum_{i=1}^{m} \mathrm{bits}(y_i) - \mathrm{bits}(\mathcal{T}_{\mathrm{shell}}) - 15\text{ bits} > 0, \qquad \mathrm{bits}(w) = -\log_2 p_{\mathrm{Zipf}}(w),
+  \end{equation}
+  admitting non-echoed content tokens only through live graph \emph{relation holes} \texttt{\{p:is-a\}} verified at fire time under a deduplicating replay guard.
+  \item \textbf{Hypothesis-tier hedges:} Single-source loose extractions speak one hop deep with explicit single-source caveats and promote to the asserted graph only upon independent multi-class corroboration.
+  \item \textbf{Call-by-value rewrite rules, exact positional rationals, and Popperian science ports} (§\ref{sec:rules}).
+  \item \textbf{Internal-critic grounded composition:} Fills typed graph frames first and re-parses every clause back through the operator claim grammar, rejecting any unbacked claim ($0/5$ grounded-bench fabrications) and demoting Markov n-gram generation to a non-assertive labeled fallback.
+  \item \textbf{Epistemic abstention (\texttt{ask} / \texttt{decline}):} Names unknown terms explicitly and queues curiosity gaps.
+  \item \textbf{Measured-handover hybrid ceiling:} Blends student composite scores ($F \cdot N \cdot R_{\mathrm{rel}} \cdot R_{\mathrm{res}}$) with Chaperone grades via Wilson lower-bound agreement trust $\lambda = T_{\mathrm{comp}}/(T_{\mathrm{comp}} + T_{\mathrm{llm}})$.
+\end{enumerate}
+
+\subsection{Call-by-Value Term Rewriting, Exact Rationals, and Popperian Science Ports}
+\label{sec:rules}
+
+Rather than delegating arithmetic or logic to host-language evaluation, Tabula executes a fuel-bounded call-by-value term rewriter with lazy \texttt{ite} branching (mapping fuel exhaustion to \texttt{ask}, never truncation). Authored decks cover Peano naturals, signed integers, truth-functional and syllogistic logic (modus ponens, modus tollens, Barbara), inert-constructor linear equations, \textbf{schoolbook MSB-to-LSB positional digit long division} (\texttt{dig.div}, \texttt{dig.mod} in \texttt{digits.ts}, deriving $1{,}000{,}000 \div 37 = 27{,}027\text{ R }1$ in $2{,}333$ micro-steps), and \textbf{digit-backed reduced rationals} (\texttt{rat.dq} reduced via positional Euclidean \texttt{rat.dgcd} in \texttt{rat.ts}, deliberately leaving unary \texttt{nat.gcd} unauthored so drill-based GCD induction remains genuine). Positional rationals lift word-problem operands to $10^7$ and derive exact multi-dollar decimal arithmetic ($\$53.90 - \$39.33 = 14.57$ in $5{,}450$ micro-steps) with zero IEEE-754 drift.
+
+New procedures enter the same graded store through three channels---MDL drill induction across five recursion schemas (structural primitive recursion, measure-decreasing Euclidean recursion, digit-list accessors, bounded square-root search, conversion multipliers), one-sentence English procedure instruction (refusing wrong rules with concrete counterexamples), and oracle-gated Chaperone proposals---speaking hedged until world-corroborated and stopping (without deletion) after two independent denials at the strength floor.
+
+Wired directly to live store ports (\texttt{livePorts.ts}), Tabula's \textbf{Popperian \texttt{'conjecture'} layer} couples candidate generators with deterministic refuters: dimensional power-law synthesis (\texttt{conj.dim} + \texttt{check.units}) over live \texttt{measured-in} edges (\texttt{liveScience\allowbreak Quantities}) and induced conversion scales (\texttt{liveScience\allowbreak Scales}), taxonomic property projection (\texttt{conj.inherit} + \texttt{check.counter}) refuted by \texttt{negations}, and log$_{10}$ order-of-magnitude consistency (\texttt{check.magnitude}) over ingested bounds (\texttt{liveScience\allowbreak MagnitudeBounds}), emitting surviving hypotheses strictly with an explicit experimental falsifier (\texttt{say.falsifier}).
+
+\section{Formal Verification and Open-Core Mathematical Extensions}
+\label{sec:formal}
+
+\subsection{Lean 4 Store-Entailed Conversational Soundness}
+
+To make ``zero hallucination'' a machine-checkable theorem rather than a benchmark anecdote, \texttt{soundness.ts} audits every spoken turn, and \texttt{PrimorialLean/TabulaSoundness.lean} formalizes the complete specification in \texttt{Lean~v4.37.1 + Mathlib4} ($6{,}685/6{,}685$ Lake build jobs, zero \texttt{sorry}s, zero custom axioms, verified via \texttt{\#print axioms} to depend solely on \texttt{[propext, Classical.choice, Quot.sound]}).
+
+\begin{theorem}[Store-Entailed Conversational Soundness and Closed-World Negation Prohibition]
+\label{thm:soundness}
+Let $\mathcal{S} = (\mathcal{S}_{\mathrm{rel}}, \mathcal{S}_{\mathrm{neg}}, \mathcal{S}_{\mathrm{ex}}, \mathcal{S}_{\mathrm{def}}, \mathcal{S}_{\mathrm{voc}}, \mathcal{S}_{\mathrm{rule}}, \tau_{\mathrm{weak}}, H)$ be Tabula's read-only store projection and $a = (\mathrm{act}, c, \pi)$ a spoken turn audited by \texttt{auditAnswer}:
+\begin{enumerate}[nosep,leftmargin=1.8em]
+  \item \textbf{Assertion Soundness (\texttt{audit\_\allowbreak assertion\_\allowbreak sound\_\allowbreak entails\_\allowbreak store}):} Across all eleven claim constructors (\texttt{memorized}, \texttt{definition}, \texttt{posEdge} with verified unnegated \texttt{is-a} chain $\pi$, \texttt{hedgedEdge}, \texttt{negEdge}, \texttt{composed}, Popperian \texttt{conjecture}, \texttt{rewrite}, \texttt{vocabStatus}, \texttt{ungrounded\allowbreak Creative}, \texttt{structural}),
+  \begin{equation}
+    \mathrm{act}(a) = \mathsf{assertion} \;\wedge\; \mathrm{isSound}\bigl(\mathrm{auditAnswer}(\mathcal{S}, a)\bigr) = \mathsf{true} \;\Longrightarrow\; \mathcal{S} \models c,
+  \end{equation}
+  while ungrounded Markov creative assertions are unconditionally rejected (\texttt{.unbacked}).
+  \item \textbf{No Unearned ``No'' (\texttt{no\_\allowbreak unearned\_\allowbreak no} \& \texttt{closed\_\allowbreak world\_\allowbreak negation\_\allowbreak countermodel}):} Speaking a sound negative relational assertion $c = \mathsf{negEdge}(e)$ strictly implies $e \in \mathcal{S}_{\mathrm{neg}}$; positive-graph silence ($e \notin \mathcal{S}_{\mathrm{rel}}$) never licenses ``No''.
+  \item \textbf{Epistemic Scope Separation (\texttt{store\_\allowbreak fallibility\_\allowbreak separation}):} There exist an external world predicate $W$, store $\mathcal{S}$, and premise $e \in \mathcal{S}_{\mathrm{rel}}$ such that $\mathcal{S} \models \mathsf{posEdge}(e)$ and $\mathrm{isSound} = \mathsf{true}$ while $\neg W(e)$---formalizing that store soundness guarantees \emph{zero fabrication beyond $\mathcal{S}$}, whereas external premise truth is governed empirically by corroboration and world feedback.
+\end{enumerate}
+\end{theorem}
+
+\subsection{Coprime Episodic Rings, Hasse Prime Codes, Kron Closure, and Dark-Trap Drives}
+
+Four open-core operators adapted from \texttt{SurfaceOS}~\cite{schepis2026surfaceos} upgrade Tabula's episodic horizon, deep taxonomy, graph closure diagnostics, and motivational thermodynamics:
+
+\begin{theorem}[Gauss--Markov CRT Episodic Horizon, Hasse GCD-LCA, and Dark-Trap Quenching]
+\label{thm:surfaceos}
+\leavevmode
+\begin{enumerate}[nosep,leftmargin=1.8em]
+  \item \textbf{Pairwise-Coprime Episodic Ring SSM (\texttt{PrimorialRingSSM.ts}):} Six modular delay rings $p_r \in \{2,3,5,7,11,13\}$ ($41$ floats/channel) achieve Chinese Remainder Theorem horizon $\prod_r p_r = 30{,}030$ turns. Combining per-ring unbiased impulse estimators $u_r(\tau) = \bigl(p_r R_r[(t-\tau)\bmod p_r] - \sum_j R_r[j]\bigr)/(p_r - 1)$ with Gauss--Markov precision weights $w_r = (p_r-1)/\sum_k(p_k-1)$ via the dispersion-penalized coincidence readout
+  \begin{equation}
+    \widehat{A}(\tau) = \hat{\mu}_{\mathrm{GM}}(\tau) - \frac{1}{2}\sqrt{\sum_{r=1}^{6} w_r \bigl(u_r(\tau) - \hat{\mu}_{\mathrm{GM}}(\tau)\bigr)^2}, \qquad \hat{\mu}_{\mathrm{GM}}(\tau) = \sum_{r=1}^{6} w_r u_r(\tau),
+  \end{equation}
+  preserves unit impulse amplitude ($\widehat{A}(\tau^*)=1$) while suppressing partial-period modular sidelobes.
+  \item \textbf{Prime-Divisor Hasse Lattice (\texttt{hasseLattice.ts}, \texttt{distinct\_\allowbreak primes\_\allowbreak lca\_\allowbreak and\_\allowbreak zero\_\allowbreak sibling\_\allowbreak bleed}):} On the Tarjan-SCC-condensed \texttt{is-a} DAG, assigning each node local prime $p_u$ and code $C(u) = p_u \cdot \operatorname{lcm}_{v \in \mathrm{parents}(u)} C(v)$ yields exact $\mathcal{O}(1)$ unbounded-depth subsumption ($C(a) \mid C(d)$). For distinct primes $p_u \ne p_v$ on shared parent code $c_p > 0$, $\gcd(p_u c_p, p_v c_p) = c_p$ recovers the exact Lowest Common Ancestor while $p_u c_p \nmid p_v c_p$ guarantees $0.000$ sibling bleed.
+  \item \textbf{Kirchhoff / Kron Effective Resistance \& $108^\circ$ Chiral Propagation (\texttt{kirchhoff\allowbreak Closure.ts}):} Schur/Kron interior elimination on the semantic relation Laplacian $L$ yields $R_{\mathrm{eff}}(s,t) = (e_s - e_t)^\top L^+ (e_s - e_t)$, halving under parallel corroborating paths where shortest-path hop counts remain invariant, while \texttt{Chiral108\allowbreak GraphLayer} ($|S_{21}|^2 = 0.8194$, $|S_{12}|^2 = 0.0123$) enforces $+18.24\text{ dB}$ causal forward-vs.-reverse isolation.
+  \item \textbf{Dark-Trap Absorbing Drive Temperature (\texttt{drives.ts}, \texttt{dark\_\allowbreak trap\_\allowbreak absorbing\_\allowbreak zero\_\allowbreak vs\_\allowbreak linear\_\allowbreak floor}):} For homeostatic drive deficit $u \in \mathbb{R}$ and parameters $\alpha, u_c > 0$,
+  \begin{equation}
+    T_{\mathrm{dark}}(u) = \frac{\alpha\, (\max(0, u))^2}{u_c + \max(0, u)}
+  \end{equation}
+  satisfies $T_{\mathrm{dark}}(u) = 0$ for all $u \le 0$ (eliminating the perpetual stochastic dithering of a linear floor $T_{\min}=0.05>0$), $0 < T_{\mathrm{dark}}(u) \le (\alpha/u_c)u^2$ for $u > 0$, and global monotonicity $u_1 \le u_2 \implies T_{\mathrm{dark}}(u_1) \le T_{\mathrm{dark}}(u_2)$.
+\end{enumerate}
+\end{theorem}
+
+\section{Empirical Results and Null-Model Ablations}
+\label{sec:results}
+
+All $1{,}935$ verification tests ($1{,}612$ web tests across $150$ suites and $323$ core tests across $26$ suites, including $21$ rewrite-rule suites / $356$ rule tests) execute deterministically without an external LLM unless explicitly benchmarking Chaperone grading.
+
+\subsection{Core Recall, Moment Settling, Reasoning, Honesty, and Procedure Acquisition}
+
+Table~\ref{tab:core_results} summarizes Tabula's foundational memory, reasoning, honesty, and scaling benchmarks across the $20{,}000$-word curriculum and multi-observer council (\texttt{ObserverNetwork}, Appendix~\ref{sec:scaling}).
+
+\begin{table}[ht]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\caption{Foundational memory, reasoning, epistemic honesty, rule-acquisition, and scaling benchmarks.}
+\label{tab:core_results}
+\vspace{4pt}
+\begin{tabularx}{\textwidth}{@{}p{0.28\textwidth} p{0.21\textwidth} Y@{}}
+\toprule
+\textbf{Evaluation Suite} & \textbf{Measured Outcome} & \textbf{Key Architectural Comparison / Invariant} \\
+\midrule
+Recognition recall ($1\text{k} \to 20\text{k}$ words) & $\mathbf{99.0\% \to 94.6\%}$ & $256$-prime basis recovers $+25.9$ pts over $64$-prime collapse ($68.7\%$ at $20\text{k}$) \\
+Moment-grounded fuzz settling & $\mathbf{0/15\;(0\%\text{ FP})}$ & 4-tick relaxation eliminates $17/25$ ($68\%$) unsettled false positives ($\Delta s = 0.351$) \\
+Chained \& holographic inference & $\mathbf{16/16}$ chains; $\mathbf{14/14}$ FHRR & Multi-hop \texttt{is-a}/\texttt{has-part} composition + $0\%$-FP hedged FHRR fallback \\
+MDL operator shell induction & $\mathbf{+48.8\text{ b}}$ rare / $-0.14\text{ b}$ cheap & 1 rare-word demo generalizes to unseen slots; cheap anecdote stays latent \\
+Adversarial honesty \& sense split & $\mathbf{44/44}$ probes; $\mathbf{0}$ polysemy FP & $0$ false ``yes'', $0$ OOV tokens, $109 \to 0$ cross-sense leaks (\texttt{senseSplit}) \\
+Own-generation \& 30-day retention & $\mathbf{100\%}$ own-voice; $\mathbf{100/100}$ & Zero LLM voice delegation; surprise-seeded FSRS holds $100\%$ above floor \\
+Rewrite engine \& positional rationals & $\mathbf{36}$ families; $\mathbf{0}$ fabrications & $10^6 \div 37$ in $2{,}333$ steps; $\$53.90-\$39.33=14.57$ via \texttt{rat.dq} in $5{,}450$ steps \\
+Procedure acquisition (drills / English) & Euclidean \texttt{gcd}, $\sqrt{n}$, $\times 60$ & Induced/taught/Chaperone rules validated vs.\ oracle; counterexample refusal \\
+Programmatic soundness audit & $\mathbf{476/476}$ turns ($\mathbf{0}$ unbacked) & $82$ derived, $12$ structural, $382$ abstained, $0$ dangling, $0$ unbacked \\
+4-shard parallel train + q16 compact & $\mathbf{2.4\times}$ speedup; $\mathbf{6.3\times}$ shrink & $4.9\text{ s}$ vs.\ $11.8\text{ s}$ ($99.2\%$ recall); $214\text{ MB} \to 34\text{ MB}$; $55.6\text{ ms}$ ask at $20\text{k}$ \\
+3-specialist \texttt{ObserverNetwork} council & $\mathbf{12/12}$ diagonal niche matrix & Cited-edge consensus, $0$-round network trace recall, entropy $3.65 \to 3.46\text{ b}$ \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{One-Shot Conversational Learning, Popperian Science, and SurfaceOS Ablations}
+
+Table~\ref{tab:oneshot} reports the six interactive ``person-test'' learning shapes (\texttt{oneShot\allowbreak Learning\allowbreak Benchmark.test.ts}) alongside live Popperian science conjecture/refutation (\texttt{livePorts.test.ts}, $5/5$ green: synthesizing $F = m \cdot a$ in \texttt{mode: 'conjecture'} while refuting dimensionally inconsistent $F = m/a$, refuting universal \texttt{bird capable-of fly} via \texttt{penguin $\neg$capable-of fly} while preserving \texttt{perch}, and verifying live conversion scales and log$_{10}$ magnitude bounds). Table~\ref{tab:surfaceos_ablations} reports the four equal-budget \texttt{SurfaceOS} null-model ablations.
+
+\begin{table}[ht]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\caption{One-shot conversational learning benchmark (\texttt{oneShotLearningBenchmark.test.ts}: \textbf{6/6 shapes passed}).}
+\label{tab:oneshot}
+\vspace{4pt}
+\begin{tabularx}{\textwidth}{@{}p{0.24\textwidth} p{0.24\textwidth} Y@{}}
+\toprule
+\textbf{Conversational Shape} & \textbf{Stimulus Archetype} & \textbf{Verified Single-Turn Epistemic Update} \\
+\midrule
+1.\ Known-word declarative & \emph{``A robin has feathers.''} & Stores \texttt{robin has-part feathers} (\texttt{'conversation'}); answers \emph{``Does a robin have feathers?''} with edge provenance \\
+2.\ Dynamic OOV growth & \emph{``A zebu is a mammal.''} & Allocates prime signature for unseen \texttt{'zebu'}, stores edge, and chains \emph{``Is a zebu an animal?''} \\
+3.\ Contradiction questioning & Disjoint \texttt{is-a} / negated claim & Refuses silent overwrite; asks \texttt{relation-conflict} question citing the conflicting stored belief \\
+4.\ World-feedback confirm & \emph{``Yes, that's right.''} & Resolves prior turn's \texttt{provenance}, promoting cited edges/rules from hedged ($<1$) to corroborated \\
+5.\ World-feedback correct & \emph{``No, that's wrong.''} & Weakens exact cited edge/rule; two independent world denials at floor stop a rule without deletion \\
+6.\ Hasse-LCA analogy guess & Shared predicates + LCA & Emits strictly as a labeled confirmation question (\texttt{meter: 'guessed'}), never an assertion \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[ht]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption{Null-model-gated \texttt{SurfaceOS} mathematical upgrades vs.\ matched equal-budget baselines.}
+\label{tab:surfaceos_ablations}
+\vspace{4pt}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.18\textwidth} >{\raggedright\arraybackslash}p{0.24\textwidth} >{\raggedright\arraybackslash}p{0.20\textwidth} Y@{}}
+\toprule
+\textbf{Capability} & \textbf{Tabula Mechanism} & \textbf{Equal-Budget Null} & \textbf{Measured Result vs.\ Null} \\
+\midrule
+Episodic turn-lag ($41$ floats/ch) & \texttt{PrimorialVector\allowbreak RingSSM} ($[2..13]$, $30{,}030$-turn CRT) & 41-bank log-spaced EMA ($41$ floats/ch) & $\mathbf{5/5}$ exact lags ($\mathbf{0.0}$-turn err over $800$ noisy turns) vs.\ $\mathbf{0/5}$ ($>180$-turn blur) \\
+Deep taxonomy \& LCA & \texttt{DivisorHasse\allowbreak Lattice} (Tarjan SCC + \texttt{BigInt} LCM) & 2-hop \texttt{semantic-is-a-v4} \& 4-hop BFS & $\mathbf{100\%}$ depth-7 $\mathcal{O}(1)$ divisibility \& $\mathbf{0.000}$ sibling bleed vs.\ $0\%$ ($>2$ hops) \& $0.33$ bleed \\
+Multi-path closure \& chirality & Kron $R_{\mathrm{eff}}(s,t)$ + \texttt{Chiral108} ($+18.24\text{ dB}$) & Shortest-path hops \& undirected spread & $R_{\mathrm{eff}}$ drops $\mathbf{2.00 \to 0.50}$ across 4 parallel paths (hops $=2$); $\mathbf{66.6\times}$ reverse isolation \\
+Homeostatic drive quenching & \texttt{darkTrap\allowbreak Temperature} ($\alpha u^2/(u_c+u)$) & Linear floor ($T_{\min}=0.05$) & $\mathbf{0.0\%}$ satiated dithering ($u=0 \Rightarrow T=0$) vs.\ persistent floor noise \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Recorded Negative Results and Executed Drops}
+\label{sec:ablations}
+
+Adhering to the pre-registered refutation protocol, five attractive mechanisms failed their empirical bars and are recorded as negative findings rather than retained as dead complexity:
+\begin{itemize}[nosep,leftmargin=1.6em]
+  \item \textbf{Candidate-distribution routing entropy (\textbf{REFUTED}):} Across all fuzz arbitration points, normalized top-$k$ entropy achieved at best $\text{AUC}(1-\tilde{H}_2)=0.762$ ($\tilde{H}_{\mathrm{full}}=0.510$) versus raw top-score $\text{AUC}=0.913$; disambiguating-ask entropy routing was not built.
+  \item \textbf{Co-rotating phase order parameter (\textbf{DROPPED}):} Same-prime different-content sibling separation measured $\text{AUC}=0.495$ co-rotating vs.\ $0.497$ raw (chance), proving phase proximity tracks recency rather than semantic content. Dropping \texttt{phaseTerm} to \texttt{'off'} raised sibling-arm recall from $91.2\%$ to $\mathbf{100.0\%}$ at $0$ fuzz false positives.
+  \item \textbf{Query-time shard routing (\textbf{REFUTED}):} At $5{,}000$ words/shard ($K=4,8$), shard prototype convergence drove top-1 routing to $26.3\% / 11.0\%$ (effective recall $56.6\% / 24.1\%$ vs.\ merged $99.2\%$). Shards remain strictly a parallel training device, with \texttt{missDetector} eliminating $32/32$ flat-router fuzz fabrications when unmerged.
+  \item \textbf{Field-level concept synthesis \& current-scale Hebbian WSD (\textbf{REFUTED}):} Oscillator sub-population phase-locking failed to separate hypernym clusters from rehearsal ($\Delta R \approx 0.008$), whereas symbolic/holographic MDL synthesis achieved $\mathbf{1.00}$ hypernym recovery ($0.00$ shuffle null, $0$ asserted false inheritance). Hebbian co-excitation did not clear chance on WSD at bench teaching scale and remains flag-gated off in production.
+\end{itemize}
+
+\section{Discussion: Epistemic Limits and the Substrate of a Mind}
+
+\textbf{Honest operational boundaries.} Tabula's store-soundness theorem guarantees zero fabrication beyond $\mathcal{S}$, not external omniscience: false premises require multi-source corroboration, \texttt{relation-conflict} questioning, and world feedback to surface and demote. Creative composition quality scales with conversational seed variety; strict relation extraction intentionally trades recall ($57.7\%$ asserted deck coverage, $+1{,}083$ hypothesis-tier edges) for inheritance precision; and while positional digit long division and exact \texttt{rat.dq} rationals close decimal and fractional arithmetic up to $10^7$, irrational algebra, multi-unknown linear systems, and unconstrained procedural English remain honestly declined rather than approximated.
+
+\textbf{Locating Tabula on the mind trajectory.} Defining a \emph{mind} architecturally by three testable capacities---(i)~\emph{self-representation as an object}, (ii)~\emph{a revisable experience-shaped evaluative gradient}, and (iii)~\emph{multi-step goal-directed planning}---Tabula already instantiates all three in reflexive first-order form: persisted belief traces that feed a dynamically acquired \texttt{'verify'} drive upon contradiction, outcome-learned behavioral drive weights and specialist council trust, and expected-value goal selection over its own completion history (\emph{``because learn-word has gone well for me (3/3)''}). What separates this reflexive loop from deliberate mindhood is second-order self-uptake (deliberately examining beliefs as objects rather than reacting upon contradiction) and value origination beyond architectural deficit axes---defining a concrete, falsifiable engineering program ahead.
+
+\appendix
+\section{Scaling Benchmarks: Prime Basis, Parallel Shards, and Storage}
+\label{sec:scaling}
+
+Table~\ref{tab:scaling} details the \texttt{scale-bench.ts} measurements governing production prime-basis selection ($256$ primes), persistent worker-pool shard-train-merge throughput, \texttt{uint16} (\texttt{q16}) trace compaction ($2{,}321\text{ B} \to 1{,}290\text{ B}$/trace including $\approx 56\text{ B}$ sparse phase pairs), and sub-linear dense-bank recall latency up to $20{,}000$ traces.
+
+\begin{table}[ht]
+\centering
+\footnotesize
+\caption{Prime-basis $\mathcal{O}(N^2)$ scaling dead end vs.\ sub-linear dense-bank search latency.}
+\label{tab:scaling}
+\vspace{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\textbf{Experiment / Scale} & \textbf{Grid / Shards} & \textbf{Vocabulary / Bank} & \textbf{Tick / Ask Latency} & \textbf{Teach / Full Chat} & \textbf{Recall (Collisions)} \\
+\midrule
+Prime basis $N=256$ (prod.) & $512$ & $20{,}000$ words & $6.9\text{ ms}$ tick & $10.2\text{ ms}$/word & $100.0\%$ ($0$ coll.) \\
+Prime basis $N=512$ & $1{,}024$ & $50{,}000$ words & $22.0\text{ ms}$ tick & $31.8\text{ ms}$/word & $99.8\%$ ($0$ coll.) \\
+Prime basis $N=1{,}024$ & $2{,}048$ & $100{,}000$ words & $87.4\text{ ms}$ tick & $110.4\text{ ms}$/word & $99.8\%$ ($0$ coll.) \\
+\midrule
+Dense bank $2{,}000$ traces & merged & $2{,}000$ traces & $19.5\text{ ms}$ ask & $37.3\text{ ms}$ chat & $98.0\%$ \\
+Dense bank $10{,}000$ traces & merged & $10{,}000$ traces & $22.0\text{ ms}$ ask & $46.3\text{ ms}$ chat & $97.3\%$ \\
+Dense bank $20{,}000$ traces & merged & $20{,}000$ traces & $26.4\text{ ms}$ ask & $55.6\text{ ms}$ chat & $97.7\%$ \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{thebibliography}{9}
+\bibitem{friston2010free} K.~Friston, ``The free-energy principle: a unified brain theory?'' \emph{Nature Reviews Neuroscience}, vol.~11, no.~2, pp.~127--138, 2010.
+\bibitem{ebbinghaus1885} H.~Ebbinghaus, \emph{\"Uber das Ged\"achtnis: Untersuchungen zur experimentellen Psychologie}. Duncker \& Humblot, 1885.
+\bibitem{hopfield1982} J.~J.~Hopfield, ``Neural networks and physical systems with emergent collective computational abilities,'' \emph{Proc.\ Natl.\ Acad.\ Sci.\ USA}, vol.~79, no.~8, pp.~2554--2558, 1982.
+\bibitem{plate1995hrr} T.~A.~Plate, ``Holographic reduced representations,'' \emph{IEEE Transactions on Neural Networks}, vol.~6, no.~3, pp.~623--641, 1995.
+\bibitem{minsky1986society} M.~Minsky, \emph{The Society of Mind}. Simon \& Schuster, 1986.
+\bibitem{lewis2020rag} P.~Lewis \emph{et al.}, ``Retrieval-augmented generation for knowledge-intensive NLP tasks,'' in \emph{NeurIPS}, 2020.
+\bibitem{popper1959logic} K.~R.~Popper, \emph{The Logic of Scientific Discovery}. Hutchinson, 1959.
+\bibitem{schepis2026surfaceos} S.~Schepis, ``Capacity-Matched Microscaling \texttt{W4A4}, Offline \texttt{RoPE}-Commuting KV Gauge Surgery, and Pairwise-Coprime Ring \texttt{SSM} Hybridization,'' Primorial Systems Open-Core Preprint (\texttt{SurfaceOS v1.1}), Dec.\ 2026.
+\bibitem{schepis2026lean} S.~Schepis, ``\texttt{primorial-lean}: Machine-Checked \texttt{Lean~4 + Mathlib4} Formalizations for Open-Core Computational Surfaces and \texttt{Tabula} Store-Entailed Soundness,'' \url{https://github.com/primorial-systems/primorial-lean}, Dec.\ 2026.
+\end{thebibliography}
+
+\end{document}

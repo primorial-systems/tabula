@@ -17,7 +17,8 @@ Unlike frozen-weight LLMs and RAG prompt wrappers that conflate fluent guesswork
 - **`SurfaceOS` Spectral, Algebraic & Thermodynamic Primitives (Null-Model Gated):** Integrates `PrimorialRingSSM` (`[2,3,5,7,11,13]` coprime delay rings, `30,030`-turn CRT episodic lag recovery at `0.0`-turn error vs. 41-bank EMA), `DivisorHasseLattice` (`BigInt` prime-LCM taxonomic codes with `O(1)` divisibility entailment, `0.000` sibling bleed, and multi-hop GCD-LCA analogy ranking), Kirchhoff/Kron effective-resistance (`R_eff`) closure entropy + `+18.24 dB` `Chiral108GraphLayer` directed propagation, and `DarkTrap` quadratic-zero absorbing-state drive temperature ($T_{\mathrm{dark}}(0) = 0$).
 
 Architecture, empirical benchmarks, and negative/null-model ablations:
-- Technical paper: [`docs/observer-paper.md`](./docs/observer-paper.md)
+- Academic LaTeX preprint: [`docs/papers/Tabula_Epistemic_Learning_Preprint.tex`](./docs/papers/Tabula_Epistemic_Learning_Preprint.tex) ([PDF on primorialsystems.com](https://primorialsystems.com/downloads/Tabula_Epistemic_Learning_Preprint.pdf))
+- Extended architecture reference: [`docs/observer-paper.md`](./docs/observer-paper.md)
 - Null-arm memory substrate ablations: [`docs/NULL_ARMS.md`](./docs/NULL_ARMS.md)
 - Science & mathematics operator specification: [`docs/SCIENCE_OPERATORS.md`](./docs/SCIENCE_OPERATORS.md)
 - Synthetic mind & network-closure entropy roadmap: [`docs/SYNTHETIC_MIND.md`](./docs/SYNTHETIC_MIND.md)
