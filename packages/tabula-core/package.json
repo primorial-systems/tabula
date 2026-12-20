@@ -1,0 +1,46 @@
+{
+  "name": "@primorial/tabula-core",
+  "version": "0.1.0",
+  "description": "Tabula cognitive core (Primorial Systems): prime oscillator fields, sedenion memory fields, FHRR relational holograms, semantic memory banks, and fail-closed safety monitoring. Browser and Node compatible.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/primorial-systems/tabula.git",
+    "directory": "packages/tabula-core"
+  },
+  "homepage": "https://primorialsystems.com",
+  "main": "dist/index.js",
+  "module": "dist/esm/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/esm/index.js",
+      "require": "./dist/index.js"
+    }
+  },
+  "type": "commonjs",
+  "files": ["dist", "README.md"],
+  "scripts": {
+    "build": "tsc && tsc -p tsconfig.esm.json && node tools/fix-esm-exports.js",
+    "clean": "rm -rf dist",
+    "typecheck": "tsc --noEmit",
+    "test": "jest"
+  },
+  "peerDependencies": {
+    "@aleph-ai/tinyaleph": ">=1.8.2"
+  },
+  "peerDependenciesMeta": {
+    "@aleph-ai/tinyaleph": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@aleph-ai/tinyaleph": "^1.8.2",
+    "@types/jest": "^30.0.0",
+    "@types/node": "^22.16.5",
+    "jest": "^30.2.0",
+    "ts-jest": "^29.4.6",
+    "typescript": "^5.9.3"
+  },
+  "license": "Apache-2.0"
+}

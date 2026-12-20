@@ -1,0 +1,4432 @@
+{
+  "at": "2026-09-09T09:39:17.900Z",
+  "corpus": "apps/web/corpus/conceptnet.en.jsonl",
+  "config": {
+    "steps": 65,
+    "budget": 1000,
+    "probes": 200,
+    "taught": 2000,
+    "heldOutRows": 7194,
+    "askable": 437
+  },
+  "recovery": {
+    "before": 0.08,
+    "after": 0.38,
+    "seenControlBefore": 0.14,
+    "seenControlAfter": 0.94,
+    "byRelation": {
+      "is-a": {
+        "asked": 90,
+        "recovered": 38
+      },
+      "has-property": {
+        "asked": 13,
+        "recovered": 3
+      },
+      "has-part": {
+        "asked": 20,
+        "recovered": 7
+      },
+      "made-of": {
+        "asked": 3,
+        "recovered": 1
+      },
+      "located-in": {
+        "asked": 38,
+        "recovered": 20
+      },
+      "used-for": {
+        "asked": 18,
+        "recovered": 6
+      },
+      "capable-of": {
+        "asked": 8,
+        "recovered": 1
+      },
+      "requires": {
+        "asked": 7,
+        "recovered": 0
+      },
+      "causes": {
+        "asked": 3,
+        "recovered": 0
+      }
+    },
+    "byPath": {
+      "derived": 40,
+      "inherited": 31,
+      "direct edge": 5
+    },
+    "wrongAfter": 0,
+    "abstainedAfter": 124
+  },
+  "entropy": {
+    "meanBefore": 10.156,
+    "meanAfter": 9.424,
+    "totalBefore": 20311.566,
+    "totalAfter": 18847.828
+  },
+  "prediction": {
+    "statement": "steps that lower the network entropy most show the largest held-out recovery gains: expect rho(Δentropy, Δrecovery) < 0",
+    "rhoEntropyDelta": -0.05707224927526948,
+    "rhoSlotMatchedEntropyDelta": 0.03211839899101462,
+    "rhoEdgesAddedNull": -0.2767936206664097,
+    "steps": 65
+  },
+  "series": [
+    {
+      "step": 0,
+      "rows": 0,
+      "edgesAdded": 0,
+      "grown": 0,
+      "entropyTotal": 20311.566,
+      "entropyMean": 10.156,
+      "entropyWeighted": 20311.566,
+      "entropyDelta": 0,
+      "entropyProbeSlots": 0.947698,
+      "entropyProbeSlotsDelta": 0,
+      "recovered": 16,
+      "recoveredFlat": 14,
+      "recoveredHedged": 2,
+      "wrong": 0,
+      "abstained": 184,
+      "seenRecovered": 7,
+      "seenAsked": 43,
+      "seenRate": 0.14,
+      "recoveryRate": 0.08,
+      "recoveryDelta": 0,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 15
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 0
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 1
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 0
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 0
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "derived": 15,
+        "direct edge": 1
+      },
+      "ms": 33295
+    },
+    {
+      "step": 1,
+      "rows": 1000,
+      "edgesAdded": 862,
+      "grown": 456,
+      "entropyTotal": 20272.789,
+      "entropyMean": 10.136,
+      "entropyWeighted": 28926.037,
+      "entropyDelta": -0.02,
+      "entropyProbeSlots": 0.945252,
+      "entropyProbeSlotsDelta": -0.002446,
+      "recovered": 17,
+      "recoveredFlat": 14,
+      "recoveredHedged": 3,
+      "wrong": 0,
+      "abstained": 183,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.085,
+      "recoveryDelta": 0.0050000000000000044,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 16
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 0
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 1
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 0
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 0
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "derived": 16,
+        "direct edge": 1
+      },
+      "ms": 40431
+    },
+    {
+      "step": 2,
+      "rows": 1000,
+      "edgesAdded": 868,
+      "grown": 435,
+      "entropyTotal": 20244.168,
+      "entropyMean": 10.122,
+      "entropyWeighted": 35909.322,
+      "entropyDelta": -0.014,
+      "entropyProbeSlots": 0.942943,
+      "entropyProbeSlotsDelta": -0.002309,
+      "recovered": 18,
+      "recoveredFlat": 14,
+      "recoveredHedged": 4,
+      "wrong": 0,
+      "abstained": 182,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.09,
+      "recoveryDelta": 0.0049999999999999906,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 16
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 0
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 1
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 1
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 0
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "derived": 16,
+        "direct edge": 1,
+        "inherited": 1
+      },
+      "ms": 42534
+    },
+    {
+      "step": 3,
+      "rows": 1000,
+      "edgesAdded": 866,
+      "grown": 429,
+      "entropyTotal": 20226.507,
+      "entropyMean": 10.113,
+      "entropyWeighted": 42865.455,
+      "entropyDelta": -0.009,
+      "entropyProbeSlots": 0.941454,
+      "entropyProbeSlotsDelta": -0.001489,
+      "recovered": 18,
+      "recoveredFlat": 14,
+      "recoveredHedged": 4,
+      "wrong": 0,
+      "abstained": 182,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.09,
+      "recoveryDelta": 0,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 16
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 0
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 1
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 1
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 0
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "derived": 16,
+        "direct edge": 1,
+        "inherited": 1
+      },
+      "ms": 42920
+    },
+    {
+      "step": 4,
+      "rows": 1000,
+      "edgesAdded": 865,
+      "grown": 451,
+      "entropyTotal": 20205.787,
+      "entropyMean": 10.103,
+      "entropyWeighted": 49788.237,
+      "entropyDelta": -0.01,
+      "entropyProbeSlots": 0.940439,
+      "entropyProbeSlotsDelta": -0.001015,
+      "recovered": 18,
+      "recoveredFlat": 14,
+      "recoveredHedged": 4,
+      "wrong": 0,
+      "abstained": 182,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.09,
+      "recoveryDelta": 0,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 16
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 0
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 1
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 1
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 0
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "derived": 16,
+        "direct edge": 1,
+        "inherited": 1
+      },
+      "ms": 42496
+    },
+    {
+      "step": 5,
+      "rows": 1000,
+      "edgesAdded": 865,
+      "grown": 403,
+      "entropyTotal": 20168.22,
+      "entropyMean": 10.084,
+      "entropyWeighted": 56671.223,
+      "entropyDelta": -0.019,
+      "entropyProbeSlots": 0.937902,
+      "entropyProbeSlotsDelta": -0.002537,
+      "recovered": 21,
+      "recoveredFlat": 14,
+      "recoveredHedged": 7,
+      "wrong": 0,
+      "abstained": 179,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.105,
+      "recoveryDelta": 0.015,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 18
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 0
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 2
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 1
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 0
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 2,
+        "derived": 18,
+        "direct edge": 1
+      },
+      "ms": 42527
+    },
+    {
+      "step": 6,
+      "rows": 1000,
+      "edgesAdded": 861,
+      "grown": 407,
+      "entropyTotal": 20138.051,
+      "entropyMean": 10.069,
+      "entropyWeighted": 63446.166,
+      "entropyDelta": -0.015,
+      "entropyProbeSlots": 0.936006,
+      "entropyProbeSlotsDelta": -0.001896,
+      "recovered": 22,
+      "recoveredFlat": 14,
+      "recoveredHedged": 8,
+      "wrong": 0,
+      "abstained": 178,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.11,
+      "recoveryDelta": 0.0050000000000000044,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 19
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 0
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 2
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 1
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 0
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 2,
+        "derived": 19,
+        "direct edge": 1
+      },
+      "ms": 43061
+    },
+    {
+      "step": 7,
+      "rows": 1000,
+      "edgesAdded": 868,
+      "grown": 423,
+      "entropyTotal": 20103.68,
+      "entropyMean": 10.052,
+      "entropyWeighted": 70151.865,
+      "entropyDelta": -0.017,
+      "entropyProbeSlots": 0.933663,
+      "entropyProbeSlotsDelta": -0.002343,
+      "recovered": 22,
+      "recoveredFlat": 14,
+      "recoveredHedged": 8,
+      "wrong": 0,
+      "abstained": 178,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.11,
+      "recoveryDelta": 0,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 19
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 0
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 2
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 1
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 0
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 2,
+        "derived": 19,
+        "direct edge": 1
+      },
+      "ms": 48566
+    },
+    {
+      "step": 8,
+      "rows": 1000,
+      "edgesAdded": 856,
+      "grown": 383,
+      "entropyTotal": 20080.532,
+      "entropyMean": 10.04,
+      "entropyWeighted": 76901.442,
+      "entropyDelta": -0.012,
+      "entropyProbeSlots": 0.931802,
+      "entropyProbeSlotsDelta": -0.001861,
+      "recovered": 23,
+      "recoveredFlat": 14,
+      "recoveredHedged": 9,
+      "wrong": 0,
+      "abstained": 177,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.115,
+      "recoveryDelta": 0.0050000000000000044,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 20
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 0
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 2
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 1
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 0
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 2,
+        "derived": 20,
+        "direct edge": 1
+      },
+      "ms": 48476
+    },
+    {
+      "step": 9,
+      "rows": 1000,
+      "edgesAdded": 860,
+      "grown": 394,
+      "entropyTotal": 20066.638,
+      "entropyMean": 10.033,
+      "entropyWeighted": 83607.562,
+      "entropyDelta": -0.007,
+      "entropyProbeSlots": 0.930838,
+      "entropyProbeSlotsDelta": -0.000964,
+      "recovered": 24,
+      "recoveredFlat": 14,
+      "recoveredHedged": 10,
+      "wrong": 0,
+      "abstained": 176,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.12,
+      "recoveryDelta": 0.0049999999999999906,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 21
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 0
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 2
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 1
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 0
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 2,
+        "derived": 21,
+        "direct edge": 1
+      },
+      "ms": 43435
+    },
+    {
+      "step": 10,
+      "rows": 1000,
+      "edgesAdded": 851,
+      "grown": 380,
+      "entropyTotal": 20025.439,
+      "entropyMean": 10.013,
+      "entropyWeighted": 90193.966,
+      "entropyDelta": -0.02,
+      "entropyProbeSlots": 0.928612,
+      "entropyProbeSlotsDelta": -0.002226,
+      "recovered": 25,
+      "recoveredFlat": 14,
+      "recoveredHedged": 11,
+      "wrong": 0,
+      "abstained": 175,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.125,
+      "recoveryDelta": 0.0050000000000000044,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 22
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 0
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 2
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 1
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 0
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 2,
+        "derived": 22,
+        "direct edge": 1
+      },
+      "ms": 43326
+    },
+    {
+      "step": 11,
+      "rows": 1000,
+      "edgesAdded": 862,
+      "grown": 353,
+      "entropyTotal": 20010.316,
+      "entropyMean": 10.005,
+      "entropyWeighted": 96816.595,
+      "entropyDelta": -0.008,
+      "entropyProbeSlots": 0.927438,
+      "entropyProbeSlotsDelta": -0.001174,
+      "recovered": 25,
+      "recoveredFlat": 14,
+      "recoveredHedged": 11,
+      "wrong": 0,
+      "abstained": 175,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.125,
+      "recoveryDelta": 0,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 22
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 0
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 2
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 1
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 0
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 2,
+        "derived": 22,
+        "direct edge": 1
+      },
+      "ms": 43531
+    },
+    {
+      "step": 12,
+      "rows": 1000,
+      "edgesAdded": 863,
+      "grown": 387,
+      "entropyTotal": 19991.369,
+      "entropyMean": 9.996,
+      "entropyWeighted": 103429.449,
+      "entropyDelta": -0.009,
+      "entropyProbeSlots": 0.92652,
+      "entropyProbeSlotsDelta": -0.000918,
+      "recovered": 25,
+      "recoveredFlat": 14,
+      "recoveredHedged": 11,
+      "wrong": 0,
+      "abstained": 175,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.125,
+      "recoveryDelta": 0,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 22
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 0
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 2
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 1
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 0
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 2,
+        "derived": 22,
+        "direct edge": 1
+      },
+      "ms": 43776
+    },
+    {
+      "step": 13,
+      "rows": 1000,
+      "edgesAdded": 850,
+      "grown": 360,
+      "entropyTotal": 19970.253,
+      "entropyMean": 9.985,
+      "entropyWeighted": 109999.406,
+      "entropyDelta": -0.011,
+      "entropyProbeSlots": 0.925313,
+      "entropyProbeSlotsDelta": -0.001207,
+      "recovered": 25,
+      "recoveredFlat": 14,
+      "recoveredHedged": 11,
+      "wrong": 0,
+      "abstained": 175,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.125,
+      "recoveryDelta": 0,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 22
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 0
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 2
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 1
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 0
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 2,
+        "derived": 22,
+        "direct edge": 1
+      },
+      "ms": 43814
+    },
+    {
+      "step": 14,
+      "rows": 1000,
+      "edgesAdded": 855,
+      "grown": 355,
+      "entropyTotal": 19925.007,
+      "entropyMean": 9.963,
+      "entropyWeighted": 116495.326,
+      "entropyDelta": -0.022,
+      "entropyProbeSlots": 0.923111,
+      "entropyProbeSlotsDelta": -0.002202,
+      "recovered": 25,
+      "recoveredFlat": 14,
+      "recoveredHedged": 11,
+      "wrong": 0,
+      "abstained": 175,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.125,
+      "recoveryDelta": 0,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 22
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 0
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 2
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 1
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 0
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 2,
+        "derived": 22,
+        "direct edge": 1
+      },
+      "ms": 50311
+    },
+    {
+      "step": 15,
+      "rows": 1000,
+      "edgesAdded": 851,
+      "grown": 355,
+      "entropyTotal": 19886.969,
+      "entropyMean": 9.943,
+      "entropyWeighted": 122987.034,
+      "entropyDelta": -0.02,
+      "entropyProbeSlots": 0.920516,
+      "entropyProbeSlotsDelta": -0.002595,
+      "recovered": 27,
+      "recoveredFlat": 14,
+      "recoveredHedged": 13,
+      "wrong": 0,
+      "abstained": 173,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.135,
+      "recoveryDelta": 0.010000000000000009,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 23
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 0
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 3
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 1
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 0
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 3,
+        "derived": 23,
+        "direct edge": 1
+      },
+      "ms": 44647
+    },
+    {
+      "step": 16,
+      "rows": 1000,
+      "edgesAdded": 855,
+      "grown": 373,
+      "entropyTotal": 19859.875,
+      "entropyMean": 9.93,
+      "entropyWeighted": 128680.672,
+      "entropyDelta": -0.013,
+      "entropyProbeSlots": 0.919207,
+      "entropyProbeSlotsDelta": -0.001309,
+      "recovered": 27,
+      "recoveredFlat": 14,
+      "recoveredHedged": 13,
+      "wrong": 0,
+      "abstained": 173,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.135,
+      "recoveryDelta": 0,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 23
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 0
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 3
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 1
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 0
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 3,
+        "derived": 23,
+        "direct edge": 1
+      },
+      "ms": 50619
+    },
+    {
+      "step": 17,
+      "rows": 1000,
+      "edgesAdded": 849,
+      "grown": 372,
+      "entropyTotal": 19808.899,
+      "entropyMean": 9.904,
+      "entropyWeighted": 134515.162,
+      "entropyDelta": -0.026,
+      "entropyProbeSlots": 0.916985,
+      "entropyProbeSlotsDelta": -0.002222,
+      "recovered": 28,
+      "recoveredFlat": 14,
+      "recoveredHedged": 14,
+      "wrong": 0,
+      "abstained": 172,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.14,
+      "recoveryDelta": 0.0050000000000000044,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 24
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 0
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 3
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 1
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 0
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 3,
+        "derived": 24,
+        "direct edge": 1
+      },
+      "ms": 50059
+    },
+    {
+      "step": 18,
+      "rows": 1000,
+      "edgesAdded": 849,
+      "grown": 346,
+      "entropyTotal": 19769.049,
+      "entropyMean": 9.885,
+      "entropyWeighted": 140716.849,
+      "entropyDelta": -0.019,
+      "entropyProbeSlots": 0.915014,
+      "entropyProbeSlotsDelta": -0.001971,
+      "recovered": 28,
+      "recoveredFlat": 14,
+      "recoveredHedged": 14,
+      "wrong": 0,
+      "abstained": 172,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.14,
+      "recoveryDelta": 0,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 24
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 0
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 3
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 1
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 0
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 3,
+        "derived": 24,
+        "direct edge": 1
+      },
+      "ms": 46618
+    },
+    {
+      "step": 19,
+      "rows": 1000,
+      "edgesAdded": 848,
+      "grown": 340,
+      "entropyTotal": 19753.006,
+      "entropyMean": 9.877,
+      "entropyWeighted": 147011.495,
+      "entropyDelta": -0.008,
+      "entropyProbeSlots": 0.914117,
+      "entropyProbeSlotsDelta": -0.000897,
+      "recovered": 28,
+      "recoveredFlat": 14,
+      "recoveredHedged": 14,
+      "wrong": 0,
+      "abstained": 172,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.14,
+      "recoveryDelta": 0,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 24
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 0
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 3
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 1
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 0
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 3,
+        "derived": 24,
+        "direct edge": 1
+      },
+      "ms": 45286
+    },
+    {
+      "step": 20,
+      "rows": 1000,
+      "edgesAdded": 852,
+      "grown": 338,
+      "entropyTotal": 19721.082,
+      "entropyMean": 9.861,
+      "entropyWeighted": 153299.473,
+      "entropyDelta": -0.016,
+      "entropyProbeSlots": 0.913018,
+      "entropyProbeSlotsDelta": -0.001099,
+      "recovered": 29,
+      "recoveredFlat": 14,
+      "recoveredHedged": 15,
+      "wrong": 0,
+      "abstained": 171,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.145,
+      "recoveryDelta": 0.004999999999999977,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 25
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 0
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 3
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 1
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 0
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 3,
+        "derived": 25,
+        "direct edge": 1
+      },
+      "ms": 46013
+    },
+    {
+      "step": 21,
+      "rows": 1000,
+      "edgesAdded": 842,
+      "grown": 331,
+      "entropyTotal": 19691.382,
+      "entropyMean": 9.846,
+      "entropyWeighted": 159508.127,
+      "entropyDelta": -0.015,
+      "entropyProbeSlots": 0.911872,
+      "entropyProbeSlotsDelta": -0.001146,
+      "recovered": 29,
+      "recoveredFlat": 14,
+      "recoveredHedged": 15,
+      "wrong": 0,
+      "abstained": 171,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.145,
+      "recoveryDelta": 0,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 25
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 0
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 3
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 1
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 0
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 3,
+        "derived": 25,
+        "direct edge": 1
+      },
+      "ms": 45646
+    },
+    {
+      "step": 22,
+      "rows": 1000,
+      "edgesAdded": 835,
+      "grown": 332,
+      "entropyTotal": 19657.525,
+      "entropyMean": 9.829,
+      "entropyWeighted": 165693.218,
+      "entropyDelta": -0.017,
+      "entropyProbeSlots": 0.910492,
+      "entropyProbeSlotsDelta": -0.00138,
+      "recovered": 31,
+      "recoveredFlat": 14,
+      "recoveredHedged": 17,
+      "wrong": 0,
+      "abstained": 169,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.155,
+      "recoveryDelta": 0.010000000000000009,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 25
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 0
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 3
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 2
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 1
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 5,
+        "derived": 25,
+        "direct edge": 1
+      },
+      "ms": 47641
+    },
+    {
+      "step": 23,
+      "rows": 1000,
+      "edgesAdded": 832,
+      "grown": 317,
+      "entropyTotal": 19636.552,
+      "entropyMean": 9.818,
+      "entropyWeighted": 171769.404,
+      "entropyDelta": -0.011,
+      "entropyProbeSlots": 0.909022,
+      "entropyProbeSlotsDelta": -0.00147,
+      "recovered": 34,
+      "recoveredFlat": 14,
+      "recoveredHedged": 20,
+      "wrong": 0,
+      "abstained": 166,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.17,
+      "recoveryDelta": 0.015000000000000013,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 26
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 1
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 3
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 3
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 1
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 7,
+        "derived": 26,
+        "direct edge": 1
+      },
+      "ms": 47526
+    },
+    {
+      "step": 24,
+      "rows": 1000,
+      "edgesAdded": 852,
+      "grown": 316,
+      "entropyTotal": 19620.648,
+      "entropyMean": 9.81,
+      "entropyWeighted": 177805.121,
+      "entropyDelta": -0.008,
+      "entropyProbeSlots": 0.908457,
+      "entropyProbeSlotsDelta": -0.000565,
+      "recovered": 35,
+      "recoveredFlat": 14,
+      "recoveredHedged": 21,
+      "wrong": 0,
+      "abstained": 165,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.175,
+      "recoveryDelta": 0.004999999999999977,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 27
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 1
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 3
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 3
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 1
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 7,
+        "derived": 27,
+        "direct edge": 1
+      },
+      "ms": 45449
+    },
+    {
+      "step": 25,
+      "rows": 1000,
+      "edgesAdded": 838,
+      "grown": 319,
+      "entropyTotal": 19582.306,
+      "entropyMean": 9.791,
+      "entropyWeighted": 183688.429,
+      "entropyDelta": -0.019,
+      "entropyProbeSlots": 0.906855,
+      "entropyProbeSlotsDelta": -0.001602,
+      "recovered": 35,
+      "recoveredFlat": 14,
+      "recoveredHedged": 21,
+      "wrong": 0,
+      "abstained": 165,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.175,
+      "recoveryDelta": 0,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 27
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 1
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 3
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 3
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 1
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 7,
+        "derived": 27,
+        "direct edge": 1
+      },
+      "ms": 45703
+    },
+    {
+      "step": 26,
+      "rows": 1000,
+      "edgesAdded": 846,
+      "grown": 314,
+      "entropyTotal": 19543.338,
+      "entropyMean": 9.772,
+      "entropyWeighted": 189572.182,
+      "entropyDelta": -0.019,
+      "entropyProbeSlots": 0.905578,
+      "entropyProbeSlotsDelta": -0.001277,
+      "recovered": 35,
+      "recoveredFlat": 14,
+      "recoveredHedged": 21,
+      "wrong": 0,
+      "abstained": 165,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.175,
+      "recoveryDelta": 0,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 27
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 1
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 3
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 3
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 1
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 7,
+        "derived": 27,
+        "direct edge": 1
+      },
+      "ms": 47904
+    },
+    {
+      "step": 27,
+      "rows": 1000,
+      "edgesAdded": 854,
+      "grown": 320,
+      "entropyTotal": 19515.596,
+      "entropyMean": 9.758,
+      "entropyWeighted": 194340.539,
+      "entropyDelta": -0.014,
+      "entropyProbeSlots": 0.904607,
+      "entropyProbeSlotsDelta": -0.000971,
+      "recovered": 36,
+      "recoveredFlat": 14,
+      "recoveredHedged": 22,
+      "wrong": 0,
+      "abstained": 164,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.18,
+      "recoveryDelta": 0.0050000000000000044,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 28
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 1
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 3
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 3
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 1
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 7,
+        "derived": 28,
+        "direct edge": 1
+      },
+      "ms": 50176
+    },
+    {
+      "step": 28,
+      "rows": 1000,
+      "edgesAdded": 839,
+      "grown": 319,
+      "entropyTotal": 19497.381,
+      "entropyMean": 9.749,
+      "entropyWeighted": 200254.385,
+      "entropyDelta": -0.009,
+      "entropyProbeSlots": 0.903569,
+      "entropyProbeSlotsDelta": -0.001038,
+      "recovered": 37,
+      "recoveredFlat": 14,
+      "recoveredHedged": 23,
+      "wrong": 0,
+      "abstained": 163,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.185,
+      "recoveryDelta": 0.0050000000000000044,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 29
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 1
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 3
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 3
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 1
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 7,
+        "derived": 29,
+        "direct edge": 1
+      },
+      "ms": 50525
+    },
+    {
+      "step": 29,
+      "rows": 1000,
+      "edgesAdded": 836,
+      "grown": 314,
+      "entropyTotal": 19475.646,
+      "entropyMean": 9.738,
+      "entropyWeighted": 206127.543,
+      "entropyDelta": -0.011,
+      "entropyProbeSlots": 0.902964,
+      "entropyProbeSlotsDelta": -0.000605,
+      "recovered": 38,
+      "recoveredFlat": 14,
+      "recoveredHedged": 24,
+      "wrong": 0,
+      "abstained": 162,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.19,
+      "recoveryDelta": 0.0050000000000000044,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 29
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 1
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 3
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 4
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 1
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 8,
+        "derived": 29,
+        "direct edge": 1
+      },
+      "ms": 50299
+    },
+    {
+      "step": 30,
+      "rows": 1000,
+      "edgesAdded": 835,
+      "grown": 303,
+      "entropyTotal": 19432.817,
+      "entropyMean": 9.716,
+      "entropyWeighted": 211811.8,
+      "entropyDelta": -0.022,
+      "entropyProbeSlots": 0.9012,
+      "entropyProbeSlotsDelta": -0.001764,
+      "recovered": 40,
+      "recoveredFlat": 14,
+      "recoveredHedged": 26,
+      "wrong": 0,
+      "abstained": 160,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.2,
+      "recoveryDelta": 0.010000000000000009,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 30
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 1
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 3
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 5
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 1
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 9,
+        "derived": 30,
+        "direct edge": 1
+      },
+      "ms": 48815
+    },
+    {
+      "step": 31,
+      "rows": 1000,
+      "edgesAdded": 832,
+      "grown": 322,
+      "entropyTotal": 19414.043,
+      "entropyMean": 9.707,
+      "entropyWeighted": 217535.678,
+      "entropyDelta": -0.009,
+      "entropyProbeSlots": 0.900151,
+      "entropyProbeSlotsDelta": -0.001049,
+      "recovered": 41,
+      "recoveredFlat": 14,
+      "recoveredHedged": 27,
+      "wrong": 0,
+      "abstained": 159,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.205,
+      "recoveryDelta": 0.004999999999999977,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 31
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 1
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 3
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 5
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 1
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 9,
+        "derived": 31,
+        "direct edge": 1
+      },
+      "ms": 46256
+    },
+    {
+      "step": 32,
+      "rows": 1000,
+      "edgesAdded": 835,
+      "grown": 321,
+      "entropyTotal": 19377.582,
+      "entropyMean": 9.689,
+      "entropyWeighted": 223145.891,
+      "entropyDelta": -0.018,
+      "entropyProbeSlots": 0.899046,
+      "entropyProbeSlotsDelta": -0.001105,
+      "recovered": 42,
+      "recoveredFlat": 14,
+      "recoveredHedged": 28,
+      "wrong": 0,
+      "abstained": 158,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.21,
+      "recoveryDelta": 0.0050000000000000044,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 31
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 1
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 4
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 5
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 1
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 9,
+        "derived": 31,
+        "direct edge": 2
+      },
+      "ms": 46157
+    },
+    {
+      "step": 33,
+      "rows": 1000,
+      "edgesAdded": 841,
+      "grown": 315,
+      "entropyTotal": 19348.644,
+      "entropyMean": 9.674,
+      "entropyWeighted": 228660.52,
+      "entropyDelta": -0.015,
+      "entropyProbeSlots": 0.89808,
+      "entropyProbeSlotsDelta": -0.000966,
+      "recovered": 43,
+      "recoveredFlat": 14,
+      "recoveredHedged": 29,
+      "wrong": 0,
+      "abstained": 157,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.215,
+      "recoveryDelta": 0.0050000000000000044,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 31
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 1
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 4
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 6
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 1
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 10,
+        "derived": 31,
+        "direct edge": 2
+      },
+      "ms": 49852
+    },
+    {
+      "step": 34,
+      "rows": 1000,
+      "edgesAdded": 837,
+      "grown": 298,
+      "entropyTotal": 19312.263,
+      "entropyMean": 9.656,
+      "entropyWeighted": 234116.702,
+      "entropyDelta": -0.018,
+      "entropyProbeSlots": 0.89721,
+      "entropyProbeSlotsDelta": -0.00087,
+      "recovered": 44,
+      "recoveredFlat": 14,
+      "recoveredHedged": 30,
+      "wrong": 0,
+      "abstained": 156,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.22,
+      "recoveryDelta": 0.0050000000000000044,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 31
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 1
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 4
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 6
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 2
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 11,
+        "derived": 31,
+        "direct edge": 2
+      },
+      "ms": 50586
+    },
+    {
+      "step": 35,
+      "rows": 1000,
+      "edgesAdded": 831,
+      "grown": 277,
+      "entropyTotal": 19284.14,
+      "entropyMean": 9.642,
+      "entropyWeighted": 239639.508,
+      "entropyDelta": -0.014,
+      "entropyProbeSlots": 0.896172,
+      "entropyProbeSlotsDelta": -0.001038,
+      "recovered": 44,
+      "recoveredFlat": 14,
+      "recoveredHedged": 30,
+      "wrong": 0,
+      "abstained": 156,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.22,
+      "recoveryDelta": 0,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 31
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 1
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 4
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 6
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 2
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 11,
+        "derived": 31,
+        "direct edge": 2
+      },
+      "ms": 49997
+    },
+    {
+      "step": 36,
+      "rows": 1000,
+      "edgesAdded": 843,
+      "grown": 292,
+      "entropyTotal": 19235.522,
+      "entropyMean": 9.618,
+      "entropyWeighted": 244971.233,
+      "entropyDelta": -0.024,
+      "entropyProbeSlots": 0.894765,
+      "entropyProbeSlotsDelta": -0.001407,
+      "recovered": 46,
+      "recoveredFlat": 14,
+      "recoveredHedged": 32,
+      "wrong": 0,
+      "abstained": 154,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.23,
+      "recoveryDelta": 0.010000000000000009,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 31
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 1
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 4
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 8
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 2
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 13,
+        "derived": 31,
+        "direct edge": 2
+      },
+      "ms": 51430
+    },
+    {
+      "step": 37,
+      "rows": 1000,
+      "edgesAdded": 822,
+      "grown": 293,
+      "entropyTotal": 19220.41,
+      "entropyMean": 9.61,
+      "entropyWeighted": 250458.857,
+      "entropyDelta": -0.008,
+      "entropyProbeSlots": 0.893716,
+      "entropyProbeSlotsDelta": -0.001049,
+      "recovered": 46,
+      "recoveredFlat": 14,
+      "recoveredHedged": 32,
+      "wrong": 0,
+      "abstained": 154,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.23,
+      "recoveryDelta": 0,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 31
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 1
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 4
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 8
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 2
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 13,
+        "derived": 31,
+        "direct edge": 2
+      },
+      "ms": 52984
+    },
+    {
+      "step": 38,
+      "rows": 1000,
+      "edgesAdded": 831,
+      "grown": 265,
+      "entropyTotal": 19199.61,
+      "entropyMean": 9.6,
+      "entropyWeighted": 255083.78,
+      "entropyDelta": -0.01,
+      "entropyProbeSlots": 0.89271,
+      "entropyProbeSlotsDelta": -0.001006,
+      "recovered": 49,
+      "recoveredFlat": 15,
+      "recoveredHedged": 34,
+      "wrong": 0,
+      "abstained": 151,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.245,
+      "recoveryDelta": 0.014999999999999986,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 32
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 1
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 4
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 9
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 3
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 15,
+        "derived": 32,
+        "direct edge": 2
+      },
+      "ms": 50124
+    },
+    {
+      "step": 39,
+      "rows": 1000,
+      "edgesAdded": 828,
+      "grown": 310,
+      "entropyTotal": 19184.082,
+      "entropyMean": 9.592,
+      "entropyWeighted": 260406.945,
+      "entropyDelta": -0.008,
+      "entropyProbeSlots": 0.891928,
+      "entropyProbeSlotsDelta": -0.000782,
+      "recovered": 50,
+      "recoveredFlat": 15,
+      "recoveredHedged": 35,
+      "wrong": 0,
+      "abstained": 150,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.25,
+      "recoveryDelta": 0.0050000000000000044,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 33
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 1
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 4
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 9
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 3
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 15,
+        "derived": 33,
+        "direct edge": 2
+      },
+      "ms": 48147
+    },
+    {
+      "step": 40,
+      "rows": 1000,
+      "edgesAdded": 834,
+      "grown": 285,
+      "entropyTotal": 19174.114,
+      "entropyMean": 9.587,
+      "entropyWeighted": 265672.959,
+      "entropyDelta": -0.005,
+      "entropyProbeSlots": 0.891116,
+      "entropyProbeSlotsDelta": -0.000812,
+      "recovered": 50,
+      "recoveredFlat": 15,
+      "recoveredHedged": 35,
+      "wrong": 0,
+      "abstained": 150,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.25,
+      "recoveryDelta": 0,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 33
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 1
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 4
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 9
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 3
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 15,
+        "derived": 33,
+        "direct edge": 2
+      },
+      "ms": 49640
+    },
+    {
+      "step": 41,
+      "rows": 1000,
+      "edgesAdded": 842,
+      "grown": 297,
+      "entropyTotal": 19151.236,
+      "entropyMean": 9.576,
+      "entropyWeighted": 270910.356,
+      "entropyDelta": -0.011,
+      "entropyProbeSlots": 0.890506,
+      "entropyProbeSlotsDelta": -0.00061,
+      "recovered": 51,
+      "recoveredFlat": 15,
+      "recoveredHedged": 36,
+      "wrong": 0,
+      "abstained": 149,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.255,
+      "recoveryDelta": 0.0050000000000000044,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 33
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 1
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 5
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 9
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 3
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 15,
+        "derived": 33,
+        "direct edge": 3
+      },
+      "ms": 48681
+    },
+    {
+      "step": 42,
+      "rows": 1000,
+      "edgesAdded": 837,
+      "grown": 272,
+      "entropyTotal": 19136.577,
+      "entropyMean": 9.568,
+      "entropyWeighted": 276242.677,
+      "entropyDelta": -0.008,
+      "entropyProbeSlots": 0.889796,
+      "entropyProbeSlotsDelta": -0.00071,
+      "recovered": 51,
+      "recoveredFlat": 15,
+      "recoveredHedged": 36,
+      "wrong": 0,
+      "abstained": 149,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.255,
+      "recoveryDelta": 0,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 33
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 1
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 5
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 9
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 3
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 15,
+        "derived": 33,
+        "direct edge": 3
+      },
+      "ms": 47798
+    },
+    {
+      "step": 43,
+      "rows": 1000,
+      "edgesAdded": 830,
+      "grown": 270,
+      "entropyTotal": 19108.876,
+      "entropyMean": 9.554,
+      "entropyWeighted": 281263.972,
+      "entropyDelta": -0.014,
+      "entropyProbeSlots": 0.888607,
+      "entropyProbeSlotsDelta": -0.001189,
+      "recovered": 51,
+      "recoveredFlat": 15,
+      "recoveredHedged": 36,
+      "wrong": 0,
+      "abstained": 149,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.255,
+      "recoveryDelta": 0,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 33
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 1
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 5
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 9
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 3
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 15,
+        "derived": 33,
+        "direct edge": 3
+      },
+      "ms": 49424
+    },
+    {
+      "step": 44,
+      "rows": 1000,
+      "edgesAdded": 826,
+      "grown": 278,
+      "entropyTotal": 19097.492,
+      "entropyMean": 9.549,
+      "entropyWeighted": 286502.153,
+      "entropyDelta": -0.005,
+      "entropyProbeSlots": 0.88796,
+      "entropyProbeSlotsDelta": -0.000647,
+      "recovered": 55,
+      "recoveredFlat": 15,
+      "recoveredHedged": 40,
+      "wrong": 0,
+      "abstained": 145,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.275,
+      "recoveryDelta": 0.020000000000000018,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 34
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 1
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 7
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 10
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 3
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 18,
+        "derived": 34,
+        "direct edge": 3
+      },
+      "ms": 48721
+    },
+    {
+      "step": 45,
+      "rows": 1000,
+      "edgesAdded": 820,
+      "grown": 277,
+      "entropyTotal": 19082.646,
+      "entropyMean": 9.541,
+      "entropyWeighted": 291559.74,
+      "entropyDelta": -0.008,
+      "entropyProbeSlots": 0.886988,
+      "entropyProbeSlotsDelta": -0.000972,
+      "recovered": 56,
+      "recoveredFlat": 15,
+      "recoveredHedged": 41,
+      "wrong": 0,
+      "abstained": 144,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.28,
+      "recoveryDelta": 0.0050000000000000044,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 34
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 1
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 7
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 11
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 3
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 19,
+        "derived": 34,
+        "direct edge": 3
+      },
+      "ms": 47208
+    },
+    {
+      "step": 46,
+      "rows": 1000,
+      "edgesAdded": 816,
+      "grown": 288,
+      "entropyTotal": 19066.994,
+      "entropyMean": 9.533,
+      "entropyWeighted": 296888.669,
+      "entropyDelta": -0.008,
+      "entropyProbeSlots": 0.886323,
+      "entropyProbeSlotsDelta": -0.000665,
+      "recovered": 58,
+      "recoveredFlat": 15,
+      "recoveredHedged": 43,
+      "wrong": 0,
+      "abstained": 142,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.29,
+      "recoveryDelta": 0.009999999999999953,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 34
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 2
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 7
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 12
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 3
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 21,
+        "derived": 34,
+        "direct edge": 3
+      },
+      "ms": 47580
+    },
+    {
+      "step": 47,
+      "rows": 1000,
+      "edgesAdded": 823,
+      "grown": 258,
+      "entropyTotal": 19043.271,
+      "entropyMean": 9.522,
+      "entropyWeighted": 301691.557,
+      "entropyDelta": -0.011,
+      "entropyProbeSlots": 0.885037,
+      "entropyProbeSlotsDelta": -0.001286,
+      "recovered": 59,
+      "recoveredFlat": 15,
+      "recoveredHedged": 44,
+      "wrong": 0,
+      "abstained": 141,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.295,
+      "recoveryDelta": 0.0050000000000000044,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 35
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 2
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 7
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 12
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 3
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 21,
+        "derived": 35,
+        "direct edge": 3
+      },
+      "ms": 47851
+    },
+    {
+      "step": 48,
+      "rows": 1000,
+      "edgesAdded": 818,
+      "grown": 262,
+      "entropyTotal": 19030,
+      "entropyMean": 9.515,
+      "entropyWeighted": 306541.244,
+      "entropyDelta": -0.007,
+      "entropyProbeSlots": 0.884309,
+      "entropyProbeSlotsDelta": -0.000728,
+      "recovered": 59,
+      "recoveredFlat": 15,
+      "recoveredHedged": 44,
+      "wrong": 0,
+      "abstained": 141,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.295,
+      "recoveryDelta": 0,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 35
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 2
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 7
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 12
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 3
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 21,
+        "derived": 35,
+        "direct edge": 3
+      },
+      "ms": 49014
+    },
+    {
+      "step": 49,
+      "rows": 1000,
+      "edgesAdded": 815,
+      "grown": 270,
+      "entropyTotal": 19018.283,
+      "entropyMean": 9.509,
+      "entropyWeighted": 311497.651,
+      "entropyDelta": -0.006,
+      "entropyProbeSlots": 0.88378,
+      "entropyProbeSlotsDelta": -0.000529,
+      "recovered": 60,
+      "recoveredFlat": 15,
+      "recoveredHedged": 45,
+      "wrong": 0,
+      "abstained": 140,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.3,
+      "recoveryDelta": 0.0050000000000000044,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 35
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 2
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 7
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 0
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 13
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 3
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 22,
+        "derived": 35,
+        "direct edge": 3
+      },
+      "ms": 48641
+    },
+    {
+      "step": 50,
+      "rows": 1000,
+      "edgesAdded": 808,
+      "grown": 279,
+      "entropyTotal": 18990.863,
+      "entropyMean": 9.495,
+      "entropyWeighted": 316291.703,
+      "entropyDelta": -0.014,
+      "entropyProbeSlots": 0.882834,
+      "entropyProbeSlotsDelta": -0.000946,
+      "recovered": 63,
+      "recoveredFlat": 15,
+      "recoveredHedged": 48,
+      "wrong": 0,
+      "abstained": 137,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.315,
+      "recoveryDelta": 0.015000000000000013,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 36
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 2
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 7
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 1
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 14
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 3
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 23,
+        "derived": 37,
+        "direct edge": 3
+      },
+      "ms": 48866
+    },
+    {
+      "step": 51,
+      "rows": 1000,
+      "edgesAdded": 838,
+      "grown": 265,
+      "entropyTotal": 18982.411,
+      "entropyMean": 9.491,
+      "entropyWeighted": 321142.603,
+      "entropyDelta": -0.004,
+      "entropyProbeSlots": 0.882516,
+      "entropyProbeSlotsDelta": -0.000318,
+      "recovered": 64,
+      "recoveredFlat": 15,
+      "recoveredHedged": 49,
+      "wrong": 0,
+      "abstained": 136,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.32,
+      "recoveryDelta": 0.0050000000000000044,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 36
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 2
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 7
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 1
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 15
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 3
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 24,
+        "derived": 37,
+        "direct edge": 3
+      },
+      "ms": 48305
+    },
+    {
+      "step": 52,
+      "rows": 1000,
+      "edgesAdded": 820,
+      "grown": 231,
+      "entropyTotal": 18973.193,
+      "entropyMean": 9.487,
+      "entropyWeighted": 325977.521,
+      "entropyDelta": -0.004,
+      "entropyProbeSlots": 0.882112,
+      "entropyProbeSlotsDelta": -0.000404,
+      "recovered": 64,
+      "recoveredFlat": 15,
+      "recoveredHedged": 49,
+      "wrong": 0,
+      "abstained": 136,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.32,
+      "recoveryDelta": 0,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 36
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 2
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 7
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 1
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 15
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 3
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 24,
+        "derived": 37,
+        "direct edge": 3
+      },
+      "ms": 47813
+    },
+    {
+      "step": 53,
+      "rows": 1000,
+      "edgesAdded": 822,
+      "grown": 261,
+      "entropyTotal": 18959.877,
+      "entropyMean": 9.48,
+      "entropyWeighted": 330759.416,
+      "entropyDelta": -0.007,
+      "entropyProbeSlots": 0.881213,
+      "entropyProbeSlotsDelta": -0.000899,
+      "recovered": 65,
+      "recoveredFlat": 15,
+      "recoveredHedged": 50,
+      "wrong": 0,
+      "abstained": 135,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.325,
+      "recoveryDelta": 0.0050000000000000044,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 36
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 3
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 7
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 1
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 15
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 3
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 25,
+        "derived": 37,
+        "direct edge": 3
+      },
+      "ms": 48622
+    },
+    {
+      "step": 54,
+      "rows": 1000,
+      "edgesAdded": 815,
+      "grown": 257,
+      "entropyTotal": 18948.129,
+      "entropyMean": 9.474,
+      "entropyWeighted": 335482.135,
+      "entropyDelta": -0.006,
+      "entropyProbeSlots": 0.880262,
+      "entropyProbeSlotsDelta": -0.000951,
+      "recovered": 65,
+      "recoveredFlat": 15,
+      "recoveredHedged": 50,
+      "wrong": 0,
+      "abstained": 135,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.325,
+      "recoveryDelta": 0,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 36
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 3
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 7
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 1
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 15
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 3
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 25,
+        "derived": 37,
+        "direct edge": 3
+      },
+      "ms": 51794
+    },
+    {
+      "step": 55,
+      "rows": 1000,
+      "edgesAdded": 803,
+      "grown": 248,
+      "entropyTotal": 18934.112,
+      "entropyMean": 9.467,
+      "entropyWeighted": 340221.902,
+      "entropyDelta": -0.007,
+      "entropyProbeSlots": 0.87951,
+      "entropyProbeSlotsDelta": -0.000752,
+      "recovered": 66,
+      "recoveredFlat": 15,
+      "recoveredHedged": 51,
+      "wrong": 0,
+      "abstained": 134,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.33,
+      "recoveryDelta": 0.0050000000000000044,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 36
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 3
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 7
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 1
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 15
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 4
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 25,
+        "derived": 37,
+        "direct edge": 4
+      },
+      "ms": 47359
+    },
+    {
+      "step": 56,
+      "rows": 1000,
+      "edgesAdded": 811,
+      "grown": 269,
+      "entropyTotal": 18926.453,
+      "entropyMean": 9.463,
+      "entropyWeighted": 345022.712,
+      "entropyDelta": -0.004,
+      "entropyProbeSlots": 0.878986,
+      "entropyProbeSlotsDelta": -0.000524,
+      "recovered": 67,
+      "recoveredFlat": 15,
+      "recoveredHedged": 52,
+      "wrong": 0,
+      "abstained": 133,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.335,
+      "recoveryDelta": 0.0050000000000000044,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 36
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 3
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 7
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 1
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 16
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 4
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 26,
+        "derived": 37,
+        "direct edge": 4
+      },
+      "ms": 48603
+    },
+    {
+      "step": 57,
+      "rows": 1000,
+      "edgesAdded": 811,
+      "grown": 235,
+      "entropyTotal": 18914.826,
+      "entropyMean": 9.457,
+      "entropyWeighted": 349635.124,
+      "entropyDelta": -0.006,
+      "entropyProbeSlots": 0.87802,
+      "entropyProbeSlotsDelta": -0.000966,
+      "recovered": 68,
+      "recoveredFlat": 15,
+      "recoveredHedged": 53,
+      "wrong": 0,
+      "abstained": 132,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.34,
+      "recoveryDelta": 0.0050000000000000044,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 36
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 3
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 7
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 1
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 17
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 4
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 0
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 27,
+        "derived": 37,
+        "direct edge": 4
+      },
+      "ms": 47222
+    },
+    {
+      "step": 58,
+      "rows": 1000,
+      "edgesAdded": 812,
+      "grown": 276,
+      "entropyTotal": 18907.245,
+      "entropyMean": 9.454,
+      "entropyWeighted": 353283.73,
+      "entropyDelta": -0.003,
+      "entropyProbeSlots": 0.877796,
+      "entropyProbeSlotsDelta": -0.000224,
+      "recovered": 70,
+      "recoveredFlat": 15,
+      "recoveredHedged": 55,
+      "wrong": 0,
+      "abstained": 130,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.35,
+      "recoveryDelta": 0.009999999999999953,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 36
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 3
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 7
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 1
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 17
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 5
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 1
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 28,
+        "derived": 38,
+        "direct edge": 4
+      },
+      "ms": 48436
+    },
+    {
+      "step": 59,
+      "rows": 1000,
+      "edgesAdded": 807,
+      "grown": 240,
+      "entropyTotal": 18897.329,
+      "entropyMean": 9.449,
+      "entropyWeighted": 356685.704,
+      "entropyDelta": -0.005,
+      "entropyProbeSlots": 0.877092,
+      "entropyProbeSlotsDelta": -0.000704,
+      "recovered": 72,
+      "recoveredFlat": 15,
+      "recoveredHedged": 57,
+      "wrong": 0,
+      "abstained": 128,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.36,
+      "recoveryDelta": 0.010000000000000009,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 37
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 3
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 7
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 1
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 18
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 5
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 1
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 29,
+        "derived": 39,
+        "direct edge": 4
+      },
+      "ms": 49173
+    },
+    {
+      "step": 60,
+      "rows": 1000,
+      "edgesAdded": 813,
+      "grown": 240,
+      "entropyTotal": 18886.071,
+      "entropyMean": 9.443,
+      "entropyWeighted": 361182.547,
+      "entropyDelta": -0.006,
+      "entropyProbeSlots": 0.8766,
+      "entropyProbeSlotsDelta": -0.000492,
+      "recovered": 72,
+      "recoveredFlat": 15,
+      "recoveredHedged": 57,
+      "wrong": 0,
+      "abstained": 128,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.36,
+      "recoveryDelta": 0,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 37
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 3
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 7
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 1
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 18
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 5
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 1
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "inherited": 29,
+        "derived": 39,
+        "direct edge": 4
+      },
+      "ms": 48110
+    },
+    {
+      "step": 61,
+      "rows": 1000,
+      "edgesAdded": 819,
+      "grown": 243,
+      "entropyTotal": 18875.601,
+      "entropyMean": 9.438,
+      "entropyWeighted": 365542.081,
+      "entropyDelta": -0.005,
+      "entropyProbeSlots": 0.876205,
+      "entropyProbeSlotsDelta": -0.000395,
+      "recovered": 73,
+      "recoveredFlat": 15,
+      "recoveredHedged": 58,
+      "wrong": 0,
+      "abstained": 127,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.365,
+      "recoveryDelta": 0.0050000000000000044,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 38
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 3
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 7
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 1
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 18
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 5
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 1
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "derived": 40,
+        "inherited": 29,
+        "direct edge": 4
+      },
+      "ms": 47958
+    },
+    {
+      "step": 62,
+      "rows": 1000,
+      "edgesAdded": 800,
+      "grown": 217,
+      "entropyTotal": 18865.232,
+      "entropyMean": 9.433,
+      "entropyWeighted": 369950.443,
+      "entropyDelta": -0.005,
+      "entropyProbeSlots": 0.875624,
+      "entropyProbeSlotsDelta": -0.000581,
+      "recovered": 74,
+      "recoveredFlat": 14,
+      "recoveredHedged": 60,
+      "wrong": 0,
+      "abstained": 126,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.37,
+      "recoveryDelta": 0.0050000000000000044,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 38
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 3
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 7
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 1
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 18
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 6
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 1
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "derived": 40,
+        "inherited": 29,
+        "direct edge": 5
+      },
+      "ms": 47684
+    },
+    {
+      "step": 63,
+      "rows": 1000,
+      "edgesAdded": 828,
+      "grown": 258,
+      "entropyTotal": 18859.83,
+      "entropyMean": 9.43,
+      "entropyWeighted": 374401.579,
+      "entropyDelta": -0.003,
+      "entropyProbeSlots": 0.875254,
+      "entropyProbeSlotsDelta": -0.00037,
+      "recovered": 74,
+      "recoveredFlat": 14,
+      "recoveredHedged": 60,
+      "wrong": 0,
+      "abstained": 126,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.37,
+      "recoveryDelta": 0,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 38
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 3
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 7
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 1
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 18
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 6
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 1
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "derived": 40,
+        "inherited": 29,
+        "direct edge": 5
+      },
+      "ms": 48036
+    },
+    {
+      "step": 64,
+      "rows": 1000,
+      "edgesAdded": 811,
+      "grown": 247,
+      "entropyTotal": 18857.654,
+      "entropyMean": 9.429,
+      "entropyWeighted": 378862.162,
+      "entropyDelta": -0.001,
+      "entropyProbeSlots": 0.875192,
+      "entropyProbeSlotsDelta": -0.000062,
+      "recovered": 75,
+      "recoveredFlat": 14,
+      "recoveredHedged": 61,
+      "wrong": 0,
+      "abstained": 125,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.375,
+      "recoveryDelta": 0.0050000000000000044,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 38
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 3
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 7
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 1
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 19
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 6
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 1
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "derived": 40,
+        "inherited": 30,
+        "direct edge": 5
+      },
+      "ms": 49058
+    },
+    {
+      "step": 65,
+      "rows": 1000,
+      "edgesAdded": 809,
+      "grown": 229,
+      "entropyTotal": 18847.828,
+      "entropyMean": 9.424,
+      "entropyWeighted": 382991.504,
+      "entropyDelta": -0.005,
+      "entropyProbeSlots": 0.87442,
+      "entropyProbeSlotsDelta": -0.000772,
+      "recovered": 76,
+      "recoveredFlat": 14,
+      "recoveredHedged": 62,
+      "wrong": 0,
+      "abstained": 124,
+      "seenRecovered": 47,
+      "seenAsked": 3,
+      "seenRate": 0.94,
+      "recoveryRate": 0.38,
+      "recoveryDelta": 0.0050000000000000044,
+      "byRelation": {
+        "is-a": {
+          "asked": 90,
+          "recovered": 38
+        },
+        "has-property": {
+          "asked": 13,
+          "recovered": 3
+        },
+        "has-part": {
+          "asked": 20,
+          "recovered": 7
+        },
+        "made-of": {
+          "asked": 3,
+          "recovered": 1
+        },
+        "located-in": {
+          "asked": 38,
+          "recovered": 20
+        },
+        "used-for": {
+          "asked": 18,
+          "recovered": 6
+        },
+        "capable-of": {
+          "asked": 8,
+          "recovered": 1
+        },
+        "requires": {
+          "asked": 7,
+          "recovered": 0
+        },
+        "causes": {
+          "asked": 3,
+          "recovered": 0
+        }
+      },
+      "byPath": {
+        "derived": 40,
+        "inherited": 31,
+        "direct edge": 5
+      },
+      "ms": 49517
+    }
+  ]
+}

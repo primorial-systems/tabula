@@ -1,0 +1,100 @@
+# `tabula` — Continual Epistemic Learning & Zero-Hallucination Reasoning Engine
+
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
+[![TypeScript 5.9](https://img.shields.io/badge/TypeScript-5.9_Strict-3178C6.svg)](./package.json)
+[![Node 22+](https://img.shields.io/badge/Node.js-22%2B_(node%3Asqlite)-emerald.svg)](./.github/workflows/ci.yml)
+[![Primorial Systems](https://img.shields.io/badge/Primorial_Systems-Open_Core-purple.svg)](https://primorialsystems.com)
+
+**`tabula`** is the continual epistemic learning and symbolic-associative cognitive engine from [**Primorial Systems**](https://primorialsystems.com).
+
+Unlike frozen-weight LLMs and RAG prompt wrappers that conflate fluent guesswork (*doxa*) with verified knowledge (*epistēmē*), **Tabula** maintains an inspectable, living slate (`SQLite` WAL) of vocabulary traces, corroborated relation graphs, Frequency-Domain Holographic Reduced Representations (FHRR), MDL-induced operators, call-by-value algebraic rewrite rules, and Popperian scientific conjectures:
+
+- **Store-Entailed Soundness (`0` Unbacked Assertions):** Every spoken factual assertion carries recorded provenance (`traceIds`, `edges`, `ruleIds`) audited against `soundness.ts` (`S ⊢ c`). When Tabula lacks a derivation, it hedges single-source inferences, proposes a labeled conjecture with an explicit experimental falsifier (`say.falsifier`), or asks to be taught—and answers `"No"` *strictly* from confirmed-false evidence rather than open-world silence.
+- **Strict Inversion of the LLM (`Chaperone`):** An external or local LLM (such as Primorial Systems' pre-optimized [`lonestar108/Qwen4-35B-A3B-Primorial-Gauge-Q4K-GGUF`](https://huggingface.co/lonestar108/Qwen4-35B-A3B-Primorial-Gauge-Q4K-GGUF)) never speaks as Tabula. It is strictly confined to proposing candidate curriculum/rules and grading creative practice—and is continuously audited by `graderCheck.ts` against ground truth.
+- **Continual Real-Time Learning Under One Forgetting Law:** Traces, transition weights, behavioral drive weights, and induced rules evolve continuously under FSRS retrievability scheduling, while teacher-to-student handover ($\lambda$) emerges automatically from Wilson lower-bound agreement mass.
+- **Generator + Refuter Science & Math Operators:** Pairs exact rational dimensional analysis (`conj.dim` + `check.units`), power-law discovery (`conj.law` + `check.limits` + `check.magnitude`), inductive generalization (`conj.inherit` + `check.counter`), abductive premise search (`conj.explain` + `check.derive`), and Peano/rational rewrite induction (`proof.smallmodel` + `proof.induct`)—retaining refuted conjectures alongside the counterexamples that killed them.
+
+Architecture, empirical benchmarks, and negative/null-model ablations:
+- Technical paper: [`docs/observer-paper.md`](./docs/observer-paper.md)
+- Null-arm memory substrate ablations: [`docs/NULL_ARMS.md`](./docs/NULL_ARMS.md)
+- Science & mathematics operator specification: [`docs/SCIENCE_OPERATORS.md`](./docs/SCIENCE_OPERATORS.md)
+- Synthetic mind & network-closure entropy roadmap: [`docs/SYNTHETIC_MIND.md`](./docs/SYNTHETIC_MIND.md)
+
+---
+
+## Monorepo Layout
+
+```text
+packages/tabula-core     @primorial/tabula-core — the associative & holographic substrate
+                         (prime oscillator field, sedenion memory field, FHRR relational
+                         hologram, compact & sharded semantic memory banks, fail-closed
+                         SafetyMonitor). Browser + Node compatible.
+
+apps/web                 @primorial/tabula-web — the continual learning server & thin UI:
+                         TeacherAgent (teach → ask → grade → reinforce loop with FSRS),
+                         conversational stack (memorized → operators → MDL shells →
+                         rewrite rules → science operators → grounded critic → ask),
+                         persistent Node + node:sqlite observer server (port 8787), and
+                         a thin 18-module Vite + React 18 introspection & chat client.
+```
+
+---
+
+## Primorial Systems Open-Core Ecosystem
+
+`tabula` integrates alongside the companion open-source repositories at [`github.com/primorial-systems`](https://github.com/primorial-systems):
+
+| Repository | Role in Ecosystem |
+| :--- | :--- |
+| **[`tabula`](https://github.com/primorial-systems/tabula)** *(this repo)* | Continual epistemic cognitive engine, provenance-audited reasoning, MDL rule induction & Popperian conjecture/refutation (`Apache-2.0`) |
+| **[`surfaceos`](https://github.com/primorial-systems/surfaceos)** | Write-once physical & representational AI SDK (`PrimorialRingSSM`, `DivisorHasseEmbedding`, `DtNSchurLayer2D`, `DarkTrapOptimizer`, `primorial-llm` optimizer, `Apache-2.0`) |
+| **[`primorial-lean`](https://github.com/primorial-systems/primorial-lean)** | Zero-`sorry` Lean 4 + Mathlib4 formal proofs of prime-lattice, Kirchhoff/Schur, and Dark-Trap invariants (`Apache-2.0`) |
+| **[`uma-hardware-starter`](https://github.com/primorial-systems/uma-hardware-starter)** | Open Day-1 `5×5` 3D-printable computational surface lattice, ESP32 firmware & WebSerial console (`Apache-2.0`) |
+
+**Recommended Local Chaperone Checkpoint (Zero Cloud API Required):**
+Serve [`lonestar108/Qwen4-35B-A3B-Primorial-Gauge-Q4K-GGUF`](https://huggingface.co/lonestar108/Qwen4-35B-A3B-Primorial-Gauge-Q4K-GGUF) (or [`lonestar108/TinyLlama-1.1B-Chat-Primorial-MX-W4A4`](https://huggingface.co/lonestar108/TinyLlama-1.1B-Chat-Primorial-MX-W4A4)) locally via LM Studio or `llama.cpp` on `http://127.0.0.1:1234/v1` and copy `apps/web/.env.example` to `apps/web/.env`.
+
+---
+
+## Quickstart & Development
+
+Requires **Node.js 22+** (uses built-in `node:sqlite` with zero native C++ addon compilation).
+
+```bash
+npm install                                          # install monorepo workspaces
+npm run build --workspace @primorial/tabula-core     # build CJS + ESM core dist
+npm run typecheck                                    # strict tsc --noEmit across workspaces
+npm test                                             # fast deterministic unit & soundness gates
+npm run build                                        # production build (core + thin Vite client)
+
+# Start the persistent Tabula server (port 8787) + Vite UI (port 5173) together:
+npm run dev:all
+
+# Or run headlessly / via CLI:
+npm run server       # persistent observer & autonomous classroom server (127.0.0.1:8787)
+npm run train        # batch-train a vocabulary deck (--words N, --shards K)
+npm run classroom    # headless autonomous self-training loop
+npm run chat         # interactive CLI chat against a trained Tabula record
+```
+
+> **Security by default:** The Tabula server binds `127.0.0.1` and enforces strict `Host` (DNS-rebinding) and `Origin` (CORS) allowlists plus server-issued grade tokens. Exposing beyond loopback requires explicit opt-in via `OBSERVER_HOST`, `OBSERVER_ALLOWED_HOSTS`, and `OBSERVER_CORS_ORIGIN` in `apps/web/.env`.
+
+---
+
+## Programmatic & Falsification Benchmarks
+
+```bash
+npm run test:bench         # full 20k-trace recall, shard-routing, CI gates & server parity
+npm run margin-bench       # recognition margin + top-1 recall
+npm run falsifier-bench    # centered-sketch falsifier ablation
+npm run grounded-bench     # grounded-composition zero-fabrication gate
+npm run p1-relations-bench # multi-hop relational answerability & precision
+npm run ask-audit          # evasion & epistemic honesty audit across the 20k deck
+npm run council-bench      # multi-observer specialist resonance & niche formation
+```
+
+---
+
+## License & Citation
+
+Released under the [Apache License 2.0](./LICENSE) © 2026 Primorial Systems / Sebastian Schepis. Citation metadata is provided in [`CITATION.cff`](./CITATION.cff).

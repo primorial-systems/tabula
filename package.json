@@ -1,0 +1,35 @@
+{
+  "name": "tabula",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Tabula: continual epistemic learning & zero-hallucination reasoning engine from Primorial Systems. Monorepo: @primorial/tabula-core + @primorial/tabula-web.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/primorial-systems/tabula.git"
+  },
+  "homepage": "https://primorialsystems.com",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm test --workspaces --if-present",
+    "dev": "npm run dev --workspace @primorial/tabula-web",
+    "dev:all": "node apps/web/scripts/dev-all.mjs",
+    "server": "npm run server --workspace @primorial/tabula-web",
+    "train": "npm run train --workspace @primorial/tabula-web",
+    "classroom": "npm run classroom --workspace @primorial/tabula-web",
+    "chat": "npm run chat --workspace @primorial/tabula-web",
+    "read": "npm run read --workspace @primorial/tabula-web",
+    "test:bench": "npm run test:bench --workspace @primorial/tabula-web",
+    "margin-bench": "npm run margin-bench --workspace @primorial/tabula-web",
+    "falsifier-bench": "npm run falsifier-bench --workspace @primorial/tabula-web",
+    "grounded-bench": "npm run grounded-bench --workspace @primorial/tabula-web",
+    "p1-relations-bench": "npm run p1-relations-bench --workspace @primorial/tabula-web",
+    "ask-audit": "npm run ask-audit --workspace @primorial/tabula-web",
+    "council-bench": "npm run council-bench --workspace @primorial/tabula-web"
+  },
+  "license": "Apache-2.0"
+}
