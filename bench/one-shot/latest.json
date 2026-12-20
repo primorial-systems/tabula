@@ -1,40 +1,40 @@
 {
-  "at": "2026-09-09T00:46:25.801Z",
-  "passed": 1,
+  "at": "2026-12-20T07:42:56.204Z",
+  "passed": 6,
   "of": 6,
   "results": [
     {
       "shape": "1 told once → used with old knowledge",
-      "verdict": "abstained",
+      "verdict": "pass",
       "turns": [
         {
           "said": "a zebu is a cow",
-          "reply": "I do not know what \"zebu\" means. Could you teach me?",
-          "mode": "ask"
+          "reply": "I think I understand — a zebu is a cow.",
+          "mode": "operator"
         },
         {
           "said": "does a zebu have a tail",
-          "reply": "I do not know what \"zebu\" means. Could you teach me?",
-          "mode": "ask"
+          "reply": "Yes — zebu is a cow, and cow has tail.",
+          "mode": "operator"
         }
       ],
-      "note": "the statement was not read into an edge (task 44)"
+      "note": "the edge was stored from conversation"
     },
     {
       "shape": "2 still known a week later",
-      "verdict": "blocked",
+      "verdict": "pass",
       "turns": [
         {
           "said": "(a week later) does a zebu have a tail",
-          "reply": "I do not know what \"zebu\" means. Could you teach me?",
-          "mode": "ask"
+          "reply": "Yes — zebu is a cow, and cow has tail.",
+          "mode": "operator"
         }
       ],
-      "note": "blocked by shape 1"
+      "note": "relations are not subject to decay; this tests that the reply survives the retention sweep"
     },
     {
       "shape": "3 a correction is taken",
-      "verdict": "wrong",
+      "verdict": "pass",
       "turns": [
         {
           "said": "does a cow have a tail",
@@ -43,12 +43,12 @@
         },
         {
           "said": "no, a cow does not have a tail",
-          "reply": "I do not know that yet. Could you teach me?",
-          "mode": "ask"
+          "reply": "Understood — a cow does not have a tail.",
+          "mode": "operator"
         },
         {
           "said": "does a cow have a tail",
-          "reply": "Yes, cow has tail.",
+          "reply": "No, cow does not have tail — I was taught that.",
           "mode": "operator"
         }
       ],
@@ -56,27 +56,27 @@
     },
     {
       "shape": "4 the told fact + an old one → an open answer",
-      "verdict": "blocked",
+      "verdict": "pass",
       "turns": [
         {
           "said": "where is a zebu",
-          "reply": "I do not know what \"zebu\" means. Could you teach me?",
-          "mode": "ask"
+          "reply": "Zebu is in farm.",
+          "mode": "operator"
         }
       ],
-      "note": "blocked by shape 1"
+      "note": "located-in inherited through the conversational is-a"
     },
     {
       "shape": "5 a contradicting fact is questioned",
-      "verdict": "blocked",
+      "verdict": "pass",
       "turns": [
         {
           "said": "a zebu is a fish",
-          "reply": "I do not know what \"zebu\" means. Could you teach me?",
+          "reply": "I already have that a zebu is a cow — is a zebu really a fish?",
           "mode": "ask"
         }
       ],
-      "note": "blocked by shape 1"
+      "note": "asked to verify"
     },
     {
       "shape": "control: no unearned Yes",
@@ -84,7 +84,7 @@
       "turns": [
         {
           "said": "is a zebu a bird",
-          "reply": "I do not know what \"zebu\" means. Could you teach me?",
+          "reply": "I do not know whether zebu is a bird. Could you teach me?",
           "mode": "ask"
         }
       ],

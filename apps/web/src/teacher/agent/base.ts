@@ -260,24 +260,51 @@ export class TeacherAgentCore {
   /** TASKS.md #17 — the deviation meter keyed by SPEECH ACT × BACKING
    *  (teacher/speechAct.ts): grounded assertions, composed (unbacked)
    *  assertions, abstentions (questions and declines). */
-  protected readonly meterCounts: Record<MeterCategory, number> = { grounded: 0, composed: 0, abstained: 0 };
+  protected readonly meterCounts: Record<MeterCategory, number> = {
+    grounded: 0,
+    composed: 0,
+    guessed: 0,
+    conjectured: 0,
+    abstained: 0
+  };
 
   protected noteSpeech(reading: SpeechReading): void {
     this.meterCounts[reading.meter] += 1;
   }
 
-  /** The session deviation meter: shares of grounded / composed / abstained
-   *  over every chat answer, read from what was said. */
-  deviationMeter(): { answers: number; grounded: number; composed: number; abstained: number; groundedShare: number; composedShare: number; abstainedShare: number } {
-    const answers = this.meterCounts.grounded + this.meterCounts.composed + this.meterCounts.abstained;
+  /** The session deviation meter: shares of grounded / composed / guessed /
+   *  conjectured / abstained over every chat answer, read from what was said. */
+  deviationMeter(): {
+    answers: number;
+    grounded: number;
+    composed: number;
+    guessed: number;
+    conjectured: number;
+    abstained: number;
+    groundedShare: number;
+    composedShare: number;
+    guessedShare: number;
+    conjecturedShare: number;
+    abstainedShare: number;
+  } {
+    const answers =
+      this.meterCounts.grounded +
+      this.meterCounts.composed +
+      this.meterCounts.guessed +
+      this.meterCounts.conjectured +
+      this.meterCounts.abstained;
     const share = (n: number): number => (answers === 0 ? 0 : n / answers);
     return {
       answers,
       grounded: this.meterCounts.grounded,
       composed: this.meterCounts.composed,
+      guessed: this.meterCounts.guessed,
+      conjectured: this.meterCounts.conjectured,
       abstained: this.meterCounts.abstained,
       groundedShare: share(this.meterCounts.grounded),
       composedShare: share(this.meterCounts.composed),
+      guessedShare: share(this.meterCounts.guessed),
+      conjecturedShare: share(this.meterCounts.conjectured),
       abstainedShare: share(this.meterCounts.abstained)
     };
   }

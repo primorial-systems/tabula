@@ -1,4 +1,4 @@
-import type { Relation } from './relations';
+import type { Relation, RelationPredicate } from './relations';
 
 /**
  * CHAINING — reasoning as a short walk over relational traces.
@@ -295,4 +295,100 @@ export function edgeObjects(
     }
   }
   return objects;
+}
+
+export interface AnalogyGuess {
+  subject: string;
+  predicate: RelationPredicate;
+  object: string;
+  analogue: string;
+  sharedParent: string;
+  jaccard: number;
+  supportingEdges: Array<{ subject: string; predicate: RelationPredicate; object: string }>;
+}
+
+/**
+ * TASK 47 — ANALOGY OVER SHARED EDGES.
+ *
+ * When `subject` has no direct or inherited edge for `(subject, predicate, targetObject)`
+ * (or for open `predicate` when `targetObject` is null), look for a peer concept
+ * sharing at least one `is-a` parent AND at least 40% Jaccard overlap across
+ * `(predicate, object)` pairs (minimum 2 shared pairs, or 1 shared `is-a` parent
+ * when `subject` has only 1 known edge and `peer` shares that exact `is-a` parent
+ * plus ≥ 2 additional edges — never crossing a confirmed-false denial on either
+ * `subject` or `peer`).
+ *
+ * Never used for `is-a` itself ("a zebu is a cow, cow is an animal" is already
+ * exact transitivity; guessing `zebu is-a bird` by analogy would be nonsense).
+ */
+export function analogyGuess(
+  relations: readonly Relation[],
+  subject: string,
+  predicate: RelationPredicate,
+  targetObject: string | null,
+  denied: DeniedClaim = NEVER_DENIED
+): AnalogyGuess | null {
+  if (predicate === 'is-a') return null;
+  if (targetObject !== null && denied(subject, predicate, targetObject)) return null;
+
+  const index = indexOf(relations);
+  const subjectEdges = (index.bySubject.get(subject) ?? []).filter(
+    (r) => !denied(subject, r.predicate, r.object)
+  );
+  if (subjectEdges.length === 0) return null;
+
+  const subjectParents = subjectEdges.filter((r) => r.predicate === 'is-a').map((r) => r.object);
+  if (subjectParents.length === 0) return null;
+
+  const pairKey = (r: { predicate: RelationPredicate; object: string }): string =>
+    `${r.predicate}\u0000${r.object}`;
+  const subjectSet = new Set(subjectEdges.map(pairKey));
+
+  let best: AnalogyGuess | null = null;
+  for (const [peer, peerRaw] of index.bySubject.entries()) {
+    if (peer === subject) continue;
+    const peerEdges = peerRaw.filter((r) => !denied(peer, r.predicate, r.object));
+    const sharedParentEdge = peerEdges.find(
+      (r) => r.predicate === 'is-a' && subjectParents.includes(r.object)
+    );
+    if (sharedParentEdge === undefined) continue;
+
+    // Require genuine shared feature bundle (Jaccard >= 0.4 with >= 2 shared
+    // features), so bare siblings sharing ONLY one is-a parent do not trigger
+    // promiscuous guesses unless they also share another relational feature.
+    const peerSet = new Set(peerEdges.map(pairKey));
+    let intersection = 0;
+    for (const k of subjectSet) {
+      if (peerSet.has(k)) intersection += 1;
+    }
+    if (intersection < 2) continue;
+    const union = subjectSet.size + peerSet.size - intersection;
+    const jaccard = union === 0 ? 0 : intersection / union;
+    if (jaccard < 0.4) continue;
+
+    const matching = peerEdges.find(
+      (r) =>
+        r.predicate === predicate &&
+        (targetObject === null || r.object === targetObject) &&
+        !denied(subject, predicate, r.object)
+    );
+    if (matching === undefined) continue;
+
+    if (best === null || jaccard > best.jaccard || (jaccard === best.jaccard && peer < best.analogue)) {
+      best = {
+        subject,
+        predicate,
+        object: matching.object,
+        analogue: peer,
+        sharedParent: sharedParentEdge.object,
+        jaccard,
+        supportingEdges: [
+          { subject, predicate: 'is-a', object: sharedParentEdge.object },
+          { subject: peer, predicate: 'is-a', object: sharedParentEdge.object },
+          { subject: peer, predicate, object: matching.object }
+        ]
+      };
+    }
+  }
+  return best;
 }

@@ -5,6 +5,8 @@
  * artifact the server loads at boot (OBSERVER_GATES_FILE).
  */
 import { describe, it, expect, afterEach } from '@jest/globals';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import {
   applyCalibratedGates,
   calibratedDecisionScore,
@@ -14,6 +16,7 @@ import {
   CALIBRATED_GATE_SCORES,
   FLOOR_DECISION_THRESHOLD,
   resetCalibratedGates,
+  type CalibratedGatesArtifact,
   type CalibrationSample
 } from './calibration';
 import { CONVERSATION_RECALL_FLOOR, conversationRecallFloor } from './conversation';
@@ -78,5 +81,21 @@ describe('the gates artifact (what refit-gates writes, what the server loads)', 
     applyCalibratedGates({ gates: { 'conversation-recall-floor': { enabled: true, score: 0.9 } } });
     resetCalibratedGates();
     expect(conversationRecallFloor()).toBe(CONVERSATION_RECALL_FLOOR);
+  });
+
+  it('loads and applies the shipped conversation-gates-smf-off.json artifact cleanly (TASKS #8–12)', () => {
+    const artifactPath = resolve(__dirname, '../../../../bench/calibration/conversation-gates-smf-off.json');
+    const artifact = JSON.parse(readFileSync(artifactPath, 'utf8')) as CalibratedGatesArtifact & {
+      heldOut?: { calibrationErrorFit?: number; calibrationErrorHand?: number };
+    };
+    expect(artifact.arm).toBe('smf-off');
+    expect(artifact.heldOut?.calibrationErrorFit).toBeLessThan(0.02);
+    expect(artifact.heldOut?.calibrationErrorFit).toBeLessThan(artifact.heldOut?.calibrationErrorHand ?? 1);
+
+    const applied = applyCalibratedGates(artifact);
+    expect(applied).toContain('conversation-high-confidence');
+    expect(applied).toContain('conversation-recall-floor');
+    expect(conversationRecallFloor()).toBeGreaterThan(0.8);
+    expect(calibratedGateScore('conversation-high-confidence', 0.8)).toBeGreaterThan(conversationRecallFloor());
   });
 });

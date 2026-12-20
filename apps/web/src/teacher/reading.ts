@@ -334,9 +334,29 @@ function objectList(
     .filter((word): word is string => word !== null);
 }
 
+/** Words that open a question or imperative command — never a novel noun
+ *  subject in conversational declarative learning (task 44). */
+const NON_DECLARATIVE_SUBJECT = new Set([
+  'what', 'whats', 'who', 'whom', 'whose', 'where', 'when', 'why', 'how', 'which',
+  'do', 'does', 'did', 'is', 'are', 'was', 'were', 'can', 'could', 'will', 'would', 'should', 'may', 'might',
+  'tell', 'say', 'speak', 'ask', 'answer', 'explain', 'describe', 'define', 'list', 'show', 'give', 'find',
+  'count', 'compute', 'calculate', 'solve', 'prove', 'check', 'convert', 'translate', 'remember', 'forget',
+  'hello', 'hi', 'hey', 'thanks', 'thank', 'please', 'yes', 'no', 'okay', 'ok', 'sure', 'right', 'wrong',
+  'i', 'you', 'we', 'me', 'us', 'my', 'your', 'our'
+]);
+
 /** The subject phrase of a sentence: its head noun, or the running narrative
- *  subject when the sentence opens with a pronoun. */
-function subjectOf(phrase: string, vocabulary: ReadonlySet<string>, entities: ReadonlySet<string>, narrative: string | null): string | null {
+ *  subject when the sentence opens with a pronoun. When `allowUnknownSubject`
+ *  is set (single-turn conversational declaratives, task 44), a single clean
+ *  alphabetic content token not yet in `vocabulary` is admitted so the caller
+ *  can grow vocabulary when its predicate + object are known. */
+function subjectOf(
+  phrase: string,
+  vocabulary: ReadonlySet<string>,
+  entities: ReadonlySet<string>,
+  narrative: string | null,
+  allowUnknownSubject = false
+): string | null {
   const trimmed = phrase.trim().toLowerCase().replace(/\b(\w+)'s\b/g, '$1');
   // A POSSESSIVE subject ("Athena's symbol is the owl") states a fact about
   // the symbol, not about Athena — and the observer has no relation for
@@ -369,6 +389,18 @@ function subjectOf(phrase: string, vocabulary: ReadonlySet<string>, entities: Re
     const resolved = resolveWord(tokens[i], vocabulary, entities);
     if (resolved !== null) return resolved;
   }
+  if (allowUnknownSubject && tokens.length === 1) {
+    const candidate = tokens[0].toLowerCase().replace(/[^a-z-]/g, '');
+    if (
+      /^[a-z]{3,24}$/.test(candidate) &&
+      !NON_HEAD.has(candidate) &&
+      !SENTENCE_STARTERS.has(candidate) &&
+      !NON_DECLARATIVE_SUBJECT.has(candidate) &&
+      isContentWord(candidate)
+    ) {
+      return candidate;
+    }
+  }
   return null;
 }
 
@@ -399,7 +431,8 @@ export function readSentence(
   sentence: string,
   vocabulary: ReadonlySet<string>,
   narrative: string | null,
-  entities: ReadonlySet<string> = new Set()
+  entities: ReadonlySet<string> = new Set(),
+  options: { allowUnknownSubject?: boolean } = {}
 ): ReadingClaim[] {
   const clean = sentence.replace(/\s+/g, ' ').replace(/[.!?]+$/, '').trim();
   if (clean.length === 0) return [];
@@ -419,7 +452,7 @@ export function readSentence(
   for (const pattern of PATTERNS) {
     const hit = main.match(pattern.regex);
     if (hit === null) continue;
-    const subject = subjectOf(hit[1], vocabulary, entities, narrative);
+    const subject = subjectOf(hit[1], vocabulary, entities, narrative, options.allowUnknownSubject === true);
     if (subject === null) continue;
     if (pattern.predicate === 'is-a' && ATTRIBUTE_NOUN.has(subject)) continue;
     // A perfect/passive auxiliary after "has" states no part: "has also been

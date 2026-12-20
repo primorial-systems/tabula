@@ -147,6 +147,20 @@ export function auditAnswer(answer: ChatAnswer, store: SoundnessStore): Soundnes
     }
     case 'operator':
       return auditOperator(answer, store);
+    case 'conjecture': {
+      const c = answer.conjecture;
+      if (c === undefined || c.claim.trim().length === 0) {
+        return verdict('unbacked', 'conjecture', 'conjecture answer carries no conjecture record');
+      }
+      if (c.from.length === 0 && answer.provenance.edges.length === 0) {
+        return verdict('unbacked', 'conjecture', 'conjecture names no basis or provenance');
+      }
+      if (answer.provenance.edges.length > 0) {
+        const cited = citedEdgesHeld(store, answer.provenance.edges);
+        if (!cited.ok) return verdict('dangling', 'conjecture', `conjecture cites missing edges: ${cited.missing.join('; ')}`);
+      }
+      return verdict('derived', `conjecture:${c.generator}`, `${c.status} conjecture (${c.falsifier !== null ? 'falsifiable' : 'labeled unfalsifiable'})`);
+    }
     case 'creative': {
       if (!answer.grounded) return verdict('unbacked', 'creative', 'ungrounded composition spoken as an assertion');
       if (answer.provenance.edges.length === 0) return verdict('unbacked', 'creative', 'grounded composition cites no edges');
@@ -247,6 +261,21 @@ function auditOperator(answer: Extract<ChatAnswer, { mode: 'operator' }>, store:
       if (op.drill === 'negation') {
         const cited = citedEdgesHeld(store, answer.provenance.edges);
         return cited.ok && answer.provenance.edges.length > 0 ? verdict('derived', layer, 'stored the taught negation') : verdict('dangling', layer, 'negation not in the confirmed-false store');
+      }
+      if (op.drill === 'declarative') {
+        const cited = citedEdgesHeld(store, answer.provenance.edges);
+        return cited.ok && answer.provenance.edges.length > 0 ? verdict('derived', layer, 'stored the taught conversational edge') : verdict('dangling', layer, 'conversational edge not in the relation store');
+      }
+      if (op.drill === 'feedback') {
+        return verdict('structural', layer, 'recorded world-feedback confirmation or correction');
+      }
+      if (op.drill === 'taught-magnitude' || op.drill === 'unit-scale' || op.drill === 'science-magnitude') {
+        const ids = answer.provenance.traceIds;
+        if (ids.length === 0) return verdict('unbacked', layer, `${op.drill} cites no memory traces`);
+        const missing = ids.filter((id) => !store.hasTrace(id));
+        return missing.length === 0
+          ? verdict('derived', layer, `${ids.length} science trace(s) held`)
+          : verdict('dangling', layer, `science traces missing: ${missing.join(', ')}`);
       }
       return store.hasCompiledRule(op.concept, op.drill) ? verdict('derived', layer, `compiled rule ${op.concept}/${op.drill}`) : verdict('dangling', layer, `no compiled rule ${op.concept}/${op.drill}`);
     }

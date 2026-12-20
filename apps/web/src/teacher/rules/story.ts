@@ -189,11 +189,11 @@ export interface StoryReading {
   question: StoryQuestion;
 }
 
-/** Operand ceiling: the answer is derived in unary Peano, so a term over a
- *  few thousand successors would exhaust the engine's fuel and become an
- *  honest but wasted ASK. Multi-digit arithmetic needs the digits deck to
- *  be reachable from the decoder first (TASKS #69). */
-const MAX_OPERAND = 2000;
+/** Operand ceiling: both whole-number arithmetic (`dig.*`, including
+ *  `dig.div`) and rationals (`rat.dq`) now ride positional digit lists rather
+ *  than unary Peano successors (TASKS #69 & #81), keeping safe-integer
+ *  cross-multiplications well below `Number.MAX_SAFE_INTEGER`. */
+const MAX_OPERAND = 10_000_000;
 
 // ---------------------------------------------------------------------------
 // Lexicon
@@ -903,7 +903,12 @@ function divides(op: Op): boolean {
   return op.k === 'div' || divides(op.a) || divides(op.b);
 }
 
-const DIGIT_HEADS: Record<'add' | 'sub' | 'mul', string> = { add: 'dig.add', sub: 'dig.sub', mul: 'dig.mul' };
+const DIGIT_HEADS: Record<'add' | 'sub' | 'mul' | 'div', string> = {
+  add: 'dig.add',
+  sub: 'dig.sub',
+  mul: 'dig.mul',
+  div: 'dig.div'
+};
 const PEANO_HEADS: Record<'add' | 'sub' | 'mul' | 'div', string> = { add: 'nat.add', sub: 'nat.sub', mul: 'nat.mul', div: 'nat.div' };
 const RAT_HEADS: Record<'add' | 'sub' | 'mul' | 'div', string> = { add: 'rat.add', sub: 'rat.sub', mul: 'rat.mul', div: 'rat.div' };
 
@@ -920,22 +925,20 @@ export function emitTerm(op: Op, deck: 'digits' | 'peano' | 'rat'): Term | null 
     const value = ratToNumber(op.v);
     return deck === 'digits' ? digitsFromDecimal(value) : natFromDecimal(value);
   }
-  const head = deck === 'digits' && op.k !== 'div' ? DIGIT_HEADS[op.k] : PEANO_HEADS[op.k];
+  const head = deck === 'digits' ? DIGIT_HEADS[op.k] : PEANO_HEADS[op.k];
   const left = emitTerm(op.a, deck);
   const right = emitTerm(op.b, deck);
   return left === null || right === null ? null : tSym(head, [left, right]);
 }
 
 /**
- * WHICH DECK READS THIS TREE. Fractions and decimals go to `rat.*`, which
- * normalises by gcd after every step and speaks an exact decimal where one
- * exists. Whole-number trees stay where they were: digits for add, subtract
- * and multiply (columns, not tally marks) and Peano when a division is in
- * the tree, since the digits deck has no division rule.
+ * WHICH DECK READS THIS TREE. Fractions and decimals go to digit-backed
+ * `rat.*` (`rat.dq`), which normalises by positional `rat.dgcd` after every
+ * step and speaks an exact decimal where one exists. Whole-number trees —
+ * including exact divisions (`dig.div`, TASKS #69) — ride positional `digits`.
  */
 function deckFor(op: Op): 'digits' | 'peano' | 'rat' {
-  if (!wholeThroughout(op)) return 'rat';
-  return divides(op) ? 'peano' : 'digits';
+  return wholeThroughout(op) ? 'digits' : 'rat';
 }
 
 /**

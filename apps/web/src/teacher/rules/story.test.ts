@@ -398,10 +398,13 @@ describe('story-state engine — what it reads', () => {
     expect(derived.steps).toBeLessThan(4000);
   });
 
-  it('a division is derived in Peano, because the digits deck has no division rule', () => {
-    const reading = parseStory('There are 396 students going to a trivia competition. If each school van can hold 9 students, how many vans will they need?');
-    expect(reading?.deck).toBe('peano');
-    expect(derive('There are 396 students going to a trivia competition. If each school van can hold 9 students, how many vans will they need?').value).toBe('44');
+  it('a division is now derived in the DIGITS deck via positional long division (TASKS #69)', () => {
+    const prompt = 'There are 396 students going to a trivia competition. If each school van can hold 9 students, how many vans will they need?';
+    const reading = parseStory(prompt);
+    expect(reading?.deck).toBe('digits');
+    const derived = derive(prompt);
+    expect(derived.value).toBe('44');
+    expect(derived.steps).toBeLessThan(800);
   });
 
   it('reads number words, and keeps the word that follows them', () => {
@@ -425,11 +428,11 @@ describe('story-state engine — money and measures, exactly (TASKS #67)', () =>
     expect(derive('After paying $2.30 for a drink, Bryon has $17.15. How much money did he have before buying the drink?').value).toBe('19.45');
   });
 
-  it('a whole-number story still goes to the whole-number decks', () => {
+  it('a whole-number story still goes to the whole-number digits deck', () => {
     // The rationals cost more per step, so nothing that was whole before
     // may become a fraction now.
     expect(parseStory('There are 37 baskets. There are 17 apples in each basket. How many apples are there in all?')?.deck).toBe('digits');
-    expect(parseStory('Laura has 28 blocks and 8 cards. If she shares the blocks among 4 friends, how many blocks does each friend get?')?.deck).toBe('peano');
+    expect(parseStory('Laura has 28 blocks and 8 cards. If she shares the blocks among 4 friends, how many blocks does each friend get?')?.deck).toBe('digits');
   });
 
   it('a division that does not come out even is an ANSWER for money and a DECLINE for things', () => {
@@ -455,11 +458,18 @@ describe('story-state engine — money and measures, exactly (TASKS #67)', () =>
     expect(derive(prompt).value).toBe('54');
   });
 
-  it('the operand ceiling is the honest bound: cents ride unary numerals underneath', () => {
-    // $53.90 is 539/10 and $39.33 is 3933/100, and `rat.sub` cross-multiplies
-    // them into tens of thousands of successors. Declining is coverage, not
-    // a wrong answer — a digit-backed rational is the fix (TASKS #81).
-    expect(parseStory('Dave earned $53.90. Sara earned $39.33. How much more money did Dave earn than Sara?')).toBeNull();
+  it('digit-backed rationals derive multi-dollar cents stories cleanly (TASKS #81)', () => {
+    // $53.90 is 539/10 and $39.33 is 3933/100; with `rat.dq` over positional
+    // digit lists (`dig.div` + `rat.dgcd`), cross-multiplying into 53,900 and
+    // 39,330 reduces in well under 3,000 steps instead of tens of thousands of
+    // unary Peano successors.
+    const prompt = 'Dave earned $53.90. Sara earned $39.33. How much more money did Dave earn than Sara?';
+    const reading = parseStory(prompt);
+    expect(reading?.deck).toBe('rat');
+    expect(reading?.spoken).toBe('14.57');
+    const derived = derive(prompt);
+    expect(derived.value).toBe('14.57');
+    expect(derived.steps).toBeLessThan(6_000);
   });
 });
 

@@ -29,6 +29,13 @@ const y = tVar('y');
 const a = tVar('a');
 const b = tVar('b');
 const c = tVar('c');
+const qHi = tVar('qHi');
+const rHi = tVar('rHi');
+const q0 = tVar('q0');
+const r0 = tVar('r0');
+
+/** Undecodable normal form for division/modulo by zero (decline, never guess). */
+export const DIG_UNDEFINED = tSym('dig.undefined');
 
 const rule = (id: string, lhs: Term, rhs: Term): RewriteRule => ({
   id,
@@ -74,7 +81,13 @@ export const DIGITS_RULES: RewriteRule[] = [
     ])
   ),
   // sub: borrow c in {z, s(z)}; an underflow (x < y) has no rule — stuck.
-  rule('dig.sub', tSym('dig.sub', [x, y]), tSym('dig.subc', [x, y, z])),
+  // Trimming inputs first prevents trailing high-order zeros on y from getting
+  // stuck at (nil, cons(z, nil), z), while trimming output keeps representations canonical.
+  rule(
+    'dig.sub',
+    tSym('dig.sub', [x, y]),
+    tSym('dig.nonEmpty', [tSym('dig.trim', [tSym('dig.subc', [tSym('dig.trim', [x]), tSym('dig.trim', [y]), z])])])
+  ),
   rule(
     'dig.subc-cc',
     tSym('dig.subc', [cons(a, x), cons(b, y), c]),
@@ -110,7 +123,97 @@ export const DIGITS_RULES: RewriteRule[] = [
   // because b shrinks structurally.
   rule('dig.mul1-z', tSym('dig.mul1', [x, z]), nil),
   rule('dig.mul1-s', tSym('dig.mul1', [x, s(b)]), tSym('dig.add', [x, tSym('dig.mul1', [x, b])])),
-  rule('dig.shift1', tSym('dig.shift1', [x]), cons(z, x))
+  rule('dig.shift1', tSym('dig.shift1', [x]), cons(z, x)),
+
+  // ── canonical trim & zero checks (LSF leading-zero stripping) ─────────
+  rule('dig.trim-nil', tSym('dig.trim', [nil]), nil),
+  rule('dig.trim-cons', tSym('dig.trim', [cons(a, x)]), tSym('dig.trimCons', [a, tSym('dig.trim', [x])])),
+  rule('dig.trimCons-zn', tSym('dig.trimCons', [z, nil]), nil),
+  rule('dig.trimCons-ax', tSym('dig.trimCons', [a, x]), cons(a, x)),
+
+  rule('dig.nonEmpty-nil', tSym('dig.nonEmpty', [nil]), cons(z, nil)),
+  rule('dig.nonEmpty-cons', tSym('dig.nonEmpty', [cons(a, x)]), cons(a, x)),
+
+  rule('dig.bring-zn', tSym('dig.bring', [z, nil]), nil),
+  rule('dig.bring-ax', tSym('dig.bring', [a, x]), cons(a, x)),
+
+  rule('dig.isZero', tSym('dig.isZero', [x]), tSym('dig.isZeroT', [tSym('dig.trim', [x])])),
+  rule('dig.isZeroT-nil', tSym('dig.isZeroT', [nil]), tLit(true)),
+  rule('dig.isZeroT-cons', tSym('dig.isZeroT', [cons(a, x)]), tLit(false)),
+
+  // ── positional comparison (single LSF pass over trimmed lists) ────────
+  rule('dig.lt', tSym('dig.lt', [x, y]), tSym('dig.cmpLt', [tSym('dig.trim', [x]), tSym('dig.trim', [y]), tLit(false)])),
+  rule('dig.cmpLt-nn', tSym('dig.cmpLt', [nil, nil, c]), c),
+  rule('dig.cmpLt-nc', tSym('dig.cmpLt', [nil, cons(b, y), c]), tLit(true)),
+  rule('dig.cmpLt-cn', tSym('dig.cmpLt', [cons(a, x), nil, c]), tLit(false)),
+  rule(
+    'dig.cmpLt-cc',
+    tSym('dig.cmpLt', [cons(a, x), cons(b, y), c]),
+    tSym('ite', [
+      tSym('nat.eq', [a, b]),
+      tSym('dig.cmpLt', [x, y, c]),
+      tSym('dig.cmpLt', [x, y, tSym('nat.lt', [a, b])])
+    ])
+  ),
+
+  rule('dig.eq', tSym('dig.eq', [x, y]), tSym('dig.eqT', [tSym('dig.trim', [x]), tSym('dig.trim', [y])])),
+  rule('dig.eqT-nn', tSym('dig.eqT', [nil, nil]), tLit(true)),
+  rule('dig.eqT-nc', tSym('dig.eqT', [nil, cons(b, y)]), tLit(false)),
+  rule('dig.eqT-cn', tSym('dig.eqT', [cons(a, x), nil]), tLit(false)),
+  rule(
+    'dig.eqT-cc',
+    tSym('dig.eqT', [cons(a, x), cons(b, y)]),
+    tSym('ite', [tSym('nat.eq', [a, b]), tSym('dig.eqT', [x, y]), tLit(false)])
+  ),
+
+  // ── schoolbook positional long division (TASKS #69 & #81) ─────────────
+  // Structural recursion on LSF dividend x: at most 9 subtractions per decimal
+  // place. Division by zero reduces to `dig.undefined` (stuck decline).
+  rule('dig.fst', tSym('dig.fst', [tSym('dig.pair', [a, b])]), a),
+  rule('dig.snd', tSym('dig.snd', [tSym('dig.pair', [a, b])]), b),
+  rule(
+    'dig.div',
+    tSym('dig.div', [x, y]),
+    tSym('ite', [
+      tSym('dig.isZero', [y]),
+      DIG_UNDEFINED,
+      tSym('dig.nonEmpty', [tSym('dig.fst', [tSym('dig.dm', [tSym('dig.trim', [x]), tSym('dig.trim', [y])])])])
+    ])
+  ),
+  rule(
+    'dig.mod',
+    tSym('dig.mod', [x, y]),
+    tSym('ite', [
+      tSym('dig.isZero', [y]),
+      DIG_UNDEFINED,
+      tSym('dig.nonEmpty', [tSym('dig.snd', [tSym('dig.dm', [tSym('dig.trim', [x]), tSym('dig.trim', [y])])])])
+    ])
+  ),
+  rule('dig.dm-nil', tSym('dig.dm', [nil, y]), tSym('dig.pair', [nil, nil])),
+  rule(
+    'dig.dm-cons',
+    tSym('dig.dm', [cons(a, x), y]),
+    tSym('dig.dmCombine', [a, y, tSym('dig.dm', [x, y])])
+  ),
+  rule(
+    'dig.dmCombine',
+    tSym('dig.dmCombine', [a, y, tSym('dig.pair', [qHi, rHi])]),
+    tSym('dig.dmFinish', [qHi, tSym('dig.dmStep', [tSym('dig.bring', [a, rHi]), y, z])])
+  ),
+  rule(
+    'dig.dmFinish',
+    tSym('dig.dmFinish', [qHi, tSym('dig.pair', [q0, r0])]),
+    tSym('dig.pair', [tSym('dig.bring', [q0, qHi]), r0])
+  ),
+  rule(
+    'dig.dmStep',
+    tSym('dig.dmStep', [x, y, c]),
+    tSym('ite', [
+      tSym('dig.lt', [x, y]),
+      tSym('dig.pair', [c, x]),
+      tSym('dig.dmStep', [tSym('dig.trim', [tSym('dig.sub', [x, y])]), y, s(c)])
+    ])
+  )
 ];
 
 /** The digit list for a non-negative integer (least-significant first). */

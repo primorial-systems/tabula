@@ -27,9 +27,12 @@ import {
   parseNegationStatement,
   type OperatorResult
 } from './operators';
-import { deniedFromNegations } from './chain';
+import { analogyGuess, deniedFromNegations, isATypeOf } from './chain';
+import { entitiesIn, readSentence, resolveWord } from './reading';
+import { predicateVerb, type Relation, type RelationPredicate } from './relations';
+import { RULE_GRADE_DELTA } from './rules/types';
 import { senseCandidatesAmbiguous } from './cde';
-import { readSpeech, speakUngrounded } from './speechAct';
+import { GUESS_LEAD, readSpeech, speakUngrounded } from './speechAct';
 import { pathEvidence, pathHedgeWord, type PathEvidence } from './pathEvidence';
 import type { SenseSplitConfig } from './senseModel';
 import {
@@ -84,6 +87,19 @@ import { CreativeMixin } from './agent/creative';
 import { PersistenceMixin } from './agent/persistence';
 import type { SoundnessStore } from './soundness';
 import { article } from './textUtils';
+import type { Rational } from './rules/rat';
+import type { Conjecture } from './science/conjecture';
+import { unitFor, type LearnedScales, type NamedQuantity } from './science/dimensions';
+import { TAUGHT_MAGNITUDES, type BoundSource, type TaughtMagnitude } from './science/magnitudes';
+import {
+  evaluateSciencePrompt,
+  liveLearnedScales,
+  liveMagnitudeBounds,
+  liveQuantitiesFromGraph,
+  parseMeasuredInSentence,
+  parseTaughtMagnitudeSentence,
+  parseUnitScaleSentence
+} from './science/livePorts';
 import {
   // Module-scope vocabulary moved to agent/support.ts (public names are
   // re-exported below; the internal ones are imported for the class body).
@@ -243,6 +259,210 @@ export class TeacherAgent extends TeacherAgentComposed {
    *  well-defined peak on real cues — the settle-criterion bench reads it to
    *  decide whether the constant stays. */
   readonly settleTelemetry = { peakSettles: 0, illDefinedPeaks: 0, ticksSpent: 0 };
+
+  /** Task 45: the observer's immediately preceding chat turn, so user
+   *  corrections ("no, ...", "that's wrong") and confirmations ("yes, that's
+   *  right") grade the exact provenance that produced it. */
+  private lastSpokenAnswer: { utterance: string; answer: ChatAnswer } | null = null;
+
+  /** Task 46: a pending labeled guess awaiting user confirmation or denial. */
+  private lastPendingGuess: { subject: string; predicate: RelationPredicate; object: string } | null = null;
+
+  /** Task 97: non-deleting ledger of Popperian conjectures proposed in this session. */
+  private readonly conjectureLedger: Conjecture[] = [];
+
+  /** Record or update a conjecture in the non-deleting ledger (refutations are terminal). */
+  private recordConjecture(claim: Conjecture): void {
+    const idx = this.conjectureLedger.findIndex((c) => c.id === claim.id);
+    if (idx === -1) {
+      this.conjectureLedger.push(claim);
+      return;
+    }
+    const existing = this.conjectureLedger[idx];
+    if (existing.status === 'refuted') return;
+    this.conjectureLedger[idx] = claim;
+  }
+
+  /** Read-only view of proposed, supported, promoted, and refuted conjectures. */
+  conjecturesView(): readonly Conjecture[] {
+    return [...this.conjectureLedger];
+  }
+
+  /** Task 103 (Port 1): `LearnedScales` from active induced/compiled conversion rules & taught scales. */
+  liveScienceScales(): LearnedScales {
+    return liveLearnedScales(this.ruleStore, this.compiledRules, this.session.observer.getMemoryBank().all());
+  }
+
+  /** Task 103 (Port 2): `NamedQuantity[]` read directly from `measured-in` edges in `relations()`. */
+  liveScienceQuantities(): NamedQuantity[] {
+    return liveQuantitiesFromGraph(this.relations(), deniedFromNegations(this.negations));
+  }
+
+  /** Task 103 (Port 3): `BoundSource` read from taught magnitude traces and observed quantity sightings. */
+  liveScienceMagnitudeBounds(): BoundSource {
+    return liveMagnitudeBounds(this.session.observer.getMemoryBank().all(), this.liveScienceScales()).bounds;
+  }
+
+  /** Ingest one `TaughtMagnitude` curriculum/conversational sentence into memory with provenance. */
+  teachMagnitude(row: TaughtMagnitude): string | null {
+    const existing = this.session.observer
+      .getMemoryBank()
+      .all()
+      .find(
+        (t) =>
+          t.metadata?.kind === 'taught-magnitude' &&
+          t.metadata?.what === row.what &&
+          t.metadata?.unit === row.unit &&
+          t.metadata?.low === row.low &&
+          t.metadata?.high === row.high
+      );
+    if (existing !== undefined) return existing.id;
+    this.session.settleField();
+    this.session.observeText(row.sentence);
+    this.session.observer.tick(0.02);
+    const trace = this.session.storeMemory(row.sentence, {
+      metadata: {
+        kind: 'taught-magnitude',
+        what: row.what,
+        unit: row.unit,
+        low: row.low,
+        high: row.high,
+        note: row.note
+      }
+    });
+    if (trace !== null) this.maybePersist();
+    return trace?.id ?? null;
+  }
+
+  /** Teach all not-yet-ingested curriculum magnitude bounds (`TAUGHT_MAGNITUDES`). */
+  teachScienceMagnitudes(rows: readonly TaughtMagnitude[] = TAUGHT_MAGNITUDES): number {
+    const before = new Set(
+      this.session.observer
+        .getMemoryBank()
+        .all()
+        .filter((t) => t.metadata?.kind === 'taught-magnitude')
+        .map((t) => t.id)
+    );
+    let added = 0;
+    for (const row of rows) {
+      const id = this.teachMagnitude(row);
+      if (id !== null && !before.has(id)) {
+        before.add(id);
+        added += 1;
+      }
+    }
+    return added;
+  }
+
+  /** Teach the next not-yet-ingested `TAUGHT_MAGNITUDES` row for the autonomous classroom loop. */
+  teachNextCurriculumMagnitude(): TaughtMagnitude | null {
+    const existingWhats = new Set(
+      this.session.observer
+        .getMemoryBank()
+        .all()
+        .filter((t) => t.metadata?.kind === 'taught-magnitude' && typeof t.metadata?.what === 'string')
+        .map((t) => String(t.metadata?.what))
+    );
+    const next = TAUGHT_MAGNITUDES.find((row) => !existingWhats.has(row.what));
+    if (next === undefined) return null;
+    return this.teachMagnitude(next) !== null ? next : null;
+  }
+
+  /** Record an observed quantity sighting in memory (`observedBounds` requires >= 3 sightings). */
+  recordSeenQuantity(what: string, value: number, unitName: string, sentence?: string): string | null {
+    const unit = unitFor(unitName);
+    if (unit === null || !Number.isFinite(value)) return null;
+    const content = sentence ?? `Observed ${what}: ${value} ${unit.name}.`;
+    this.session.settleField();
+    this.session.observeText(content);
+    this.session.observer.tick(0.02);
+    const trace = this.session.storeMemory(content, {
+      metadata: {
+        kind: 'seen-quantity',
+        what: what.trim().toLowerCase(),
+        value,
+        unit: unit.name
+      }
+    });
+    if (trace !== null) this.maybePersist();
+    return trace?.id ?? null;
+  }
+
+  /** Store an explicitly taught unit-equivalence factor (`1 fromUnit = factor toUnit`). */
+  teachUnitScale(fromUnit: string, toUnit: string, factor: Rational, sentence?: string): string | null {
+    const from = unitFor(fromUnit);
+    const to = unitFor(toUnit);
+    if (from === null || to === null || factor.numerator <= 0 || factor.denominator <= 0) return null;
+    const content = sentence ?? `1 ${from.name} is ${factor.numerator / factor.denominator} ${to.name}.`;
+    this.session.settleField();
+    this.session.observeText(content);
+    this.session.observer.tick(0.02);
+    const trace = this.session.storeMemory(content, {
+      metadata: {
+        kind: 'taught-unit-scale',
+        fromUnit: from.name,
+        toUnit: to.name,
+        numerator: factor.numerator,
+        denominator: factor.denominator
+      }
+    });
+    if (trace !== null) this.maybePersist();
+    return trace?.id ?? null;
+  }
+
+  /** Apply a conversational world-feedback verdict ('correct' | 'wrong') to
+   *  the immediately preceding answer's provenance (TASKS #45–46). */
+  private applyWorldFeedbackToPrior(verdict: 'correct' | 'wrong', evidenceText: string): boolean {
+    const prior = this.lastSpokenAnswer;
+    const pendingGuess = this.lastPendingGuess;
+    this.lastPendingGuess = null;
+    if (prior === null && pendingGuess === null) return false;
+
+    if (pendingGuess !== null) {
+      if (verdict === 'correct') {
+        if (!this.knowsWord(pendingGuess.subject)) {
+          this.growVocabulary([pendingGuess.subject]);
+          this.teach(pendingGuess.subject);
+        }
+        const promoted: Relation = {
+          subject: pendingGuess.subject,
+          predicate: pendingGuess.predicate,
+          object: pendingGuess.object,
+          source: `world-feedback: ${evidenceText}`,
+          origin: 'conversation',
+          sourceClasses: ['conversation', 'world-feedback']
+        };
+        this.applyRelations([promoted], { allowUnknownSubjects: true, multiValued: true });
+        this.addEdgeSource(pendingGuess.subject, pendingGuess.predicate, pendingGuess.object, 'world-feedback');
+        this.promoteHypothesisIfCorroborated(pendingGuess.subject, pendingGuess.predicate, pendingGuess.object);
+      } else {
+        this.storeNegation(pendingGuess.subject, pendingGuess.predicate, pendingGuess.object, evidenceText, 'taught');
+      }
+    }
+
+    if (prior === null) return true;
+    this.recordAnswerGrade(prior.utterance, prior.answer.mode, verdict, prior.answer.provenance);
+    for (const edge of prior.answer.provenance.edges) {
+      if (verdict === 'correct') {
+        this.bumpEdge(edge.subject, edge.predicate, edge.object, +0.5);
+        this.addEdgeSource(edge.subject, edge.predicate, edge.object, 'world-feedback');
+        this.promoteHypothesisIfCorroborated(edge.subject, edge.predicate, edge.object);
+      } else {
+        this.bumpEdge(edge.subject, edge.predicate, edge.object, -0.45);
+      }
+    }
+    for (const ruleId of prior.answer.provenance.ruleIds ?? []) {
+      const rule = this.ruleStore.get(ruleId);
+      if (rule === undefined) continue;
+      if (verdict === 'correct') {
+        this.ruleStore.addSourceClass(ruleId, 'world-feedback');
+      } else if (rule.origin !== 'authored') {
+        this.ruleStore.adjustStrength(ruleId, -RULE_GRADE_DELTA);
+        this.ruleStore.recordDenial({ ruleId, evidence: 'graded-wrong', at: Date.now() });
+      }
+    }
+    return true;
+  }
 
   /**
    * D.2 (§5.2 row 1): the coherence-peak settle. Same preamble as the fixed
@@ -654,6 +874,9 @@ export class TeacherAgent extends TeacherAgentComposed {
       // what backs it — never the branch that returned it.
       const speech = readSpeech(answer);
       this.noteSpeech(speech);
+      if (answer.mode !== 'decline') {
+        this.lastSpokenAnswer = { utterance: resolved, answer };
+      }
       return {
         ...answer,
         remembered: remembered.length > 0 ? remembered : undefined,
@@ -688,6 +911,43 @@ export class TeacherAgent extends TeacherAgentComposed {
         this.noteAnswerMode('operator');
         return finish({ mode: 'operator', response: clock.answer, operator: clock, provenance: EMPTY_PROVENANCE });
       }
+    }
+
+    // 0.5 WORLD-FEEDBACK CONFIRMATIONS & BARE REJECTIONS (TASKS #45–46):
+    //     explicit confirmation ("yes, that's right", "correct") or bare
+    //     rejection ("that's wrong", "no, that is wrong") grades the prior
+    //     turn's provenance, promotes corroborated hypotheses / pending
+    //     guesses, or weakens the producing edge/rule.
+    const rawFeedback = utterance.trim().toLowerCase().replace(/[.!]+$/, '').trim();
+    if (
+      this.lastSpokenAnswer !== null &&
+      /^(?:yes[,\s]+that'?s\s+(?:right|correct)|that'?s\s+(?:right|correct)|that\s+is\s+(?:right|correct)|yes[,\s]+exactly|correct)$/.test(rawFeedback)
+    ) {
+      this.applyWorldFeedbackToPrior('correct', utterance.trim());
+      const response = 'Thank you — I have confirmed that.';
+      this.workingMemory.note('observer', response);
+      this.noteAnswerMode('operator');
+      return finish({
+        mode: 'operator',
+        response,
+        operator: { kind: 'compiled-rule', concept: 'feedback', drill: 'feedback', answer: response },
+        provenance: EMPTY_PROVENANCE
+      });
+    }
+    if (
+      this.lastSpokenAnswer !== null &&
+      /^(?:no[,\s]+that'?s\s+(?:wrong|incorrect)|that'?s\s+(?:wrong|incorrect)|that\s+is\s+(?:wrong|incorrect)|incorrect|wrong)$/.test(rawFeedback)
+    ) {
+      this.applyWorldFeedbackToPrior('wrong', utterance.trim());
+      const response = 'Understood — I have noted that was wrong and weakened what produced it.';
+      this.workingMemory.note('observer', response);
+      this.noteAnswerMode('operator');
+      return finish({
+        mode: 'operator',
+        response,
+        operator: { kind: 'compiled-rule', concept: 'feedback', drill: 'feedback', answer: response },
+        provenance: EMPTY_PROVENANCE
+      });
     }
 
     // 1. Memorized exchange first — the observer's strongest, most practiced
@@ -800,19 +1060,43 @@ export class TeacherAgent extends TeacherAgentComposed {
     //     a pronoun the reference resolver rewrote is not a teaching.
     const negationCandidate = parseNegationStatement(resolved);
     const rawNegation = negationCandidate !== null ? parseNegationStatement(utterance.trim()) : null;
+    const negSubject =
+      negationCandidate !== null
+        ? resolveWord(negationCandidate.subject, known) ??
+          (negationCandidate.subject.split(/\s+/).every((token) => known.has(token))
+            ? negationCandidate.subject
+            : null)
+        : null;
+    const negObject =
+      negationCandidate !== null
+        ? resolveWord(negationCandidate.object, known) ??
+          (negationCandidate.object.length > 0 && isContentWord(negationCandidate.object)
+            ? negationCandidate.object
+            : null)
+        : null;
     const negationStatement =
       negationCandidate !== null &&
       rawNegation !== null &&
       rawNegation.subject === negationCandidate.subject &&
-      negationCandidate.subject.split(/\s+/).every((token) => known.has(token)) &&
-      !NEGATION_NON_SUBJECTS.has(negationCandidate.subject) &&
-      negationCandidate.object.length > 0
-        ? negationCandidate
+      negSubject !== null &&
+      !NEGATION_NON_SUBJECTS.has(negSubject) &&
+      negObject !== null
+        ? { ...negationCandidate, subject: negSubject, object: negObject }
         : null;
     if (negationStatement !== null) {
-      const { subject, predicate, object } = negationStatement;
+      const { subject, predicate, object, wasCorrection } = negationStatement;
+      if (wasCorrection) {
+        this.applyWorldFeedbackToPrior('wrong', utterance.trim());
+      }
       this.storeNegation(subject, predicate, object, resolved, 'taught');
-      const response = `Understood — ${subject} is not ${article(object)} ${object}.`;
+      const response =
+        predicate === 'has-part'
+          ? `Understood — ${article(subject)} ${subject} does not have ${article(object)} ${object}.`
+          : predicate === 'made-of'
+            ? `Understood — ${subject} is not made of ${object}.`
+            : predicate === 'capable-of'
+              ? `Understood — ${article(subject)} ${subject} cannot ${object}.`
+              : `Understood — ${subject} is not ${article(object)} ${object}.`;
       this.teachResponse({ cue: resolved, response });
       this.workingMemory.note('observer', response);
       this.noteAnswerMode('operator');
@@ -822,6 +1106,221 @@ export class TeacherAgent extends TeacherAgentComposed {
         operator: { kind: 'compiled-rule', concept: subject, drill: 'negation', answer: response },
         provenance: { traceIds: [], edges: [{ subject, predicate, object }], operatorId: 'negation' }
       });
+    }
+
+    // 1.58 SCIENCE DECLARATIVES (TASK #103): "<quantity> is measured in <unit>",
+    //      magnitude-range curriculum statements, and explicit unit-equivalence
+    //      teachings enter the observer's own graph / memory bank with provenance.
+    if (
+      !/\?\s*$/.test(utterance.trim()) &&
+      questionFormOf(resolved) === null &&
+      meaningCueOf(resolved) === null &&
+      this.applyCompiledRule(resolved) === null &&
+      this.applyRewriteRules(resolved) === null
+    ) {
+      const measuredIn = parseMeasuredInSentence(utterance);
+      if (measuredIn !== null && !NEGATION_NON_SUBJECTS.has(measuredIn.subject)) {
+        for (const word of [measuredIn.subject, measuredIn.unitName]) {
+          if (!this.knowsWord(word)) {
+            this.growVocabulary([word]);
+          }
+          const st = this.states.get(word);
+          if (st !== undefined && st.traceId === null) this.teach(word);
+        }
+        const edge: Relation = {
+          subject: measuredIn.subject,
+          predicate: 'measured-in',
+          object: measuredIn.unitName,
+          source: `conversation: ${utterance.trim()}`,
+          origin: 'conversation',
+          sourceClasses: ['conversation']
+        };
+        this.applyRelations([edge], { allowUnknownSubjects: true, multiValued: true });
+        this.addEdgeSource(measuredIn.subject, 'measured-in', measuredIn.unitName, 'conversation');
+        const response = `I think I understand — ${measuredIn.subject} is measured in ${measuredIn.unitName}.`;
+        this.workingMemory.note('observer', response);
+        this.noteAnswerMode('operator');
+        return finish({
+          mode: 'operator',
+          response,
+          operator: { kind: 'compiled-rule', concept: measuredIn.subject, drill: 'declarative', answer: response },
+          provenance: {
+            traceIds: [],
+            edges: [{ subject: measuredIn.subject, predicate: 'measured-in', object: measuredIn.unitName }],
+            operatorId: 'declarative'
+          }
+        });
+      }
+
+      const taughtMag = parseTaughtMagnitudeSentence(utterance);
+      if (taughtMag !== null) {
+        const traceId = this.teachMagnitude(taughtMag);
+        if (traceId !== null) {
+          const response = `I think I understand — ${taughtMag.what} ranges from ${taughtMag.low} to ${taughtMag.high} ${taughtMag.unit}${taughtMag.high === 1 ? '' : 's'}.`;
+          this.workingMemory.note('observer', response);
+          this.noteAnswerMode('operator');
+          return finish({
+            mode: 'operator',
+            response,
+            operator: { kind: 'compiled-rule', concept: taughtMag.what, drill: 'taught-magnitude', answer: response },
+            provenance: { traceIds: [traceId], edges: [], operatorId: 'taught-magnitude' }
+          });
+        }
+      }
+
+      const unitScale = parseUnitScaleSentence(utterance);
+      if (unitScale !== null) {
+        const traceId = this.teachUnitScale(unitScale.fromUnit, unitScale.toUnit, unitScale.factor, utterance.trim());
+        if (traceId !== null) {
+          const numeric = unitScale.factor.numerator / unitScale.factor.denominator;
+          const response = `I think I understand — 1 ${unitScale.fromUnit} is ${numeric} ${unitScale.toUnit}${numeric === 1 ? '' : 's'}.`;
+          this.workingMemory.note('observer', response);
+          this.noteAnswerMode('operator');
+          return finish({
+            mode: 'operator',
+            response,
+            operator: { kind: 'compiled-rule', concept: unitScale.fromUnit, drill: 'unit-scale', answer: response },
+            provenance: { traceIds: [traceId], edges: [], operatorId: 'unit-scale' }
+          });
+        }
+      }
+    }
+
+    // 1.6 CONVERSATIONAL DECLARATIVES (TASKS #44–45 & #48 / Shape 5):
+    //     a positive declarative typed directly at the observer ("a zebu is a
+    //     cow", "actually, a whale is a mammal") goes through the precision
+    //     claim reader (`readSentence` with `allowUnknownSubject`), checks for
+    //     contradictions against existing `is-a` kinds or stored negations
+    //     (asking to verify rather than silently overwriting), grows
+    //     vocabulary for a novel single-word subject whose object is known,
+    //     and acknowledges what was stored with its corroboration hedge.
+    if (
+      !/\?\s*$/.test(utterance.trim()) &&
+      !/\d/.test(resolved) &&
+      questionFormOf(resolved) === null &&
+      meaningCueOf(resolved) === null &&
+      this.applyCompiledRule(resolved) === null &&
+      this.applyRewriteRules(resolved) === null
+    ) {
+      const correctionLead = /^(?:(?:no|nope|actually|wrong|incorrect|that'?s\s+wrong|that\s+is\s+wrong)[,:\s—-]+)+/i;
+      const rawStripped = utterance.trim().replace(correctionLead, '').trim();
+      const resolvedStripped = resolved.trim().replace(correctionLead, '').trim();
+      const wasCorrection = rawStripped.length < utterance.trim().length;
+      const turnEntities = entitiesIn(utterance);
+      const parsedClaims = readSentence(resolvedStripped, known, null, turnEntities, { allowUnknownSubject: true }).filter(
+        (claim) => !claim.negated && known.has(claim.object) && !NEGATION_NON_SUBJECTS.has(claim.subject)
+      );
+      const rawClaims =
+        parsedClaims.length > 0
+          ? readSentence(rawStripped, known, null, turnEntities, { allowUnknownSubject: true }).filter((claim) => !claim.negated)
+          : [];
+      const subjectExplicit =
+        parsedClaims.length > 0 &&
+        rawClaims.length > 0 &&
+        rawClaims[0].subject === parsedClaims[0].subject;
+
+      if (subjectExplicit) {
+        const currentRelations = this.relations();
+        const deniedSet = deniedFromNegations(this.negations);
+
+        // Contradiction check BEFORE storing (Shape 5): never silently
+        // swallow a contradicting kind or a previously denied claim unless
+        // the speaker explicitly phrased it as a correction ("actually, ...").
+        if (!wasCorrection) {
+          for (const claim of parsedClaims) {
+            if (this.negationOf(claim.subject, claim.predicate, claim.object) !== null) {
+              const conflictAsk = `I was told earlier that ${claim.subject} does not — is ${article(claim.subject)} ${claim.subject} really ${claim.object}?`;
+              this.storeBelief(
+                claim.subject,
+                `I have conflicting claims about whether ${claim.subject} ${predicateVerb(claim.predicate, claim.object)} ${claim.object}.`,
+                'relation-conflict',
+                { predicate: claim.predicate, object: claim.object },
+                true
+              );
+              this.workingMemory.note('observer', conflictAsk);
+              this.noteAnswerMode('ask');
+              return finish({ mode: 'ask', response: conflictAsk, provenance: EMPTY_PROVENANCE });
+            }
+            if (claim.predicate === 'is-a') {
+              const existingParents = currentRelations
+                .filter((r) => r.subject === claim.subject && r.predicate === 'is-a' && !deniedSet(r.subject, 'is-a', r.object))
+                .map((r) => r.object);
+              const conflictingParent = existingParents.find(
+                (parent) =>
+                  parent !== claim.object &&
+                  !isATypeOf(currentRelations, parent, claim.object, deniedSet) &&
+                  !isATypeOf(currentRelations, claim.object, parent, deniedSet)
+              );
+              if (conflictingParent !== undefined) {
+                this.storeBelief(
+                  claim.subject,
+                  `I was told ${claim.subject} is ${article(conflictingParent)} ${conflictingParent}, and now ${article(claim.object)} ${claim.object} — I should verify which is true.`,
+                  'relation-conflict',
+                  { predicate: 'is-a', regexObject: conflictingParent, llmObject: claim.object },
+                  true
+                );
+                const conflictAsk = `I already have that ${article(claim.subject)} ${claim.subject} is ${article(conflictingParent)} ${conflictingParent} — is ${article(claim.subject)} ${claim.subject} really ${article(claim.object)} ${claim.object}?`;
+                this.workingMemory.note('observer', conflictAsk);
+                this.noteAnswerMode('ask');
+                return finish({ mode: 'ask', response: conflictAsk, provenance: EMPTY_PROVENANCE });
+              }
+            }
+          }
+        }
+
+        if (wasCorrection) {
+          this.applyWorldFeedbackToPrior('wrong', utterance.trim());
+        }
+
+        const classes = wasCorrection ? (['conversation', 'world-feedback'] as const) : (['conversation'] as const);
+        const toIngest: Relation[] = [];
+        for (const claim of parsedClaims) {
+          if (wasCorrection) {
+            this.retractNegation(claim.subject, claim.predicate, claim.object);
+          }
+          if (!this.knowsWord(claim.subject)) {
+            this.growVocabulary([claim.subject]);
+            this.teach(claim.subject);
+          } else {
+            const st = this.states.get(claim.subject);
+            if (st !== undefined && st.traceId === null) this.teach(claim.subject);
+          }
+          toIngest.push({
+            subject: claim.subject,
+            predicate: claim.predicate,
+            object: claim.object,
+            source: `conversation: ${utterance.trim()}`,
+            origin: 'conversation',
+            sourceClasses: [...classes]
+          });
+        }
+        this.applyRelations(toIngest, { allowUnknownSubjects: true, multiValued: true });
+        for (const claim of parsedClaims) {
+          for (const cls of classes) {
+            this.addEdgeSource(claim.subject, claim.predicate, claim.object, cls);
+          }
+          this.promoteHypothesisIfCorroborated(claim.subject, claim.predicate, claim.object);
+        }
+
+        const refreshed = this.relations();
+        const cited = parsedClaims.map((c) => ({ subject: c.subject, predicate: c.predicate, object: c.object }));
+        const allCorroborated = cited.every((c) => {
+          const match = refreshed.find((r) => r.subject === c.subject && r.predicate === c.predicate && r.object === c.object);
+          return match !== undefined && distinctClasses(match.sourceClasses ?? []).length >= 2;
+        });
+        const summary = parsedClaims
+          .map((c) => `${article(c.subject)} ${c.subject} ${predicateVerb(c.predicate, c.object)} ${c.object}`)
+          .join(', and ');
+        const response = allCorroborated ? `Understood — ${summary}.` : `I think I understand — ${summary}.`;
+        this.workingMemory.note('observer', response);
+        this.noteAnswerMode('operator');
+        return finish({
+          mode: 'operator',
+          response,
+          operator: { kind: 'compiled-rule', concept: parsedClaims[0].subject, drill: 'declarative', answer: response },
+          provenance: { traceIds: [], edges: cited, operatorId: 'declarative' }
+        });
+      }
     }
 
     // 1.75 SENSE SPLIT (§7.2): a bare surface word with several taught
@@ -954,6 +1453,49 @@ export class TeacherAgent extends TeacherAgentComposed {
       });
     }
 
+    // 2.57 ANALOGY & LABELED GUESS MODE (TASKS #46–47): when the symbolic
+    //      graph, FHRR hologram, hypothesis tier and concept synthesis are all
+    //      silent on a relational question, check whether a strongly analogous
+    //      concept (shared is-a parent + Jaccard >= 0.4 over features, no
+    //      denial) holds the property. Never asserted flatly — always spoken
+    //      as a labeled guess asking for confirmation ("I'd guess ... — is
+    //      that right?"), counted under `meter: 'guessed'`, and promoted or
+    //      negated by the user's confirmation/correction on the next turn.
+    const guessForm = questionFormOf(resolved);
+    if (guessForm !== null && guessForm.subject !== undefined) {
+      const guessPredicateMap: Partial<Record<string, RelationPredicate>> = {
+        'has-part': 'has-part',
+        'made-of': 'made-of',
+        'has-property': 'has-property',
+        'capable-of': 'capable-of',
+        'used-for': 'used-for',
+        'located-in': 'located-in',
+        where: 'located-in',
+        requires: 'requires',
+        causes: 'causes'
+      };
+      const gPred = guessPredicateMap[guessForm.kind];
+      const gSubj = resolveWord(guessForm.subject, known) ?? (known.has(guessForm.subject) ? guessForm.subject : null);
+      const gObj =
+        guessForm.object !== undefined
+          ? resolveWord(guessForm.object, known) ?? (known.has(guessForm.object) ? guessForm.object : guessForm.object)
+          : null;
+      if (gPred !== undefined && gSubj !== null) {
+        const guess = analogyGuess(this.relations(), gSubj, gPred, gObj, deniedFromNegations(this.negations));
+        if (guess !== null) {
+          this.lastPendingGuess = { subject: guess.subject, predicate: guess.predicate, object: guess.object };
+          const response = `${GUESS_LEAD}${article(guess.subject)} ${guess.subject} ${predicateVerb(guess.predicate, guess.object)} ${guess.object}, like ${article(guess.analogue)} ${guess.analogue} (both are ${article(guess.sharedParent)} ${guess.sharedParent}) — is that right?`;
+          this.workingMemory.note('observer', response);
+          this.noteAnswerMode('ask');
+          return finish({
+            mode: 'ask',
+            response,
+            provenance: { traceIds: [], edges: guess.supportingEdges, operatorId: 'analogy-guess' }
+          });
+        }
+      }
+    }
+
     // 2.6 COMPILED RULES: executable programs induced from drills (P2). A
     //     memorized drill becomes a rule that computes fresh prompts of its
     //     family — deterministic computation beats stored instances, exactly
@@ -1024,6 +1566,60 @@ export class TeacherAgent extends TeacherAgentComposed {
             edges: [],
             operatorId: 'semantic-recall'
           }
+        });
+      }
+    }
+
+    // 2.8 POPPERIAN CONJECTURE & SCIENCE REFUTATION (TASKS #97 & #103):
+    //     generator + refuter pairs (`conj.dim` + `check.units`, `conj.inherit`
+    //     + `check.counter`, and `check.magnitude`) reading exclusively from
+    //     the observer's live ports (`liveScienceScales`, `liveScienceQuantities`,
+    //     `liveScienceMagnitudeBounds`).
+    if (!underivableComputation) {
+      const science = evaluateSciencePrompt(resolved, {
+        relations: this.relations(),
+        negations: this.negationsList(),
+        denied: deniedFromNegations(this.negations),
+        scales: this.liveScienceScales(),
+        traces: this.session.observer.getMemoryBank().all()
+      });
+      if (science !== null) {
+        if (science.kind === 'conjecture') {
+          this.recordConjecture(science.conjecture);
+          this.workingMemory.note('observer', science.response);
+          this.noteAnswerMode('conjecture');
+          return finish({
+            mode: 'conjecture',
+            response: science.response,
+            conjecture: science.conjecture,
+            provenance: {
+              traceIds: [],
+              edges: science.edges,
+              operatorId: science.operatorId
+            }
+          });
+        }
+        if (science.kind === 'magnitude') {
+          this.workingMemory.note('observer', science.response);
+          this.noteAnswerMode('operator');
+          return finish({
+            mode: 'operator',
+            response: science.response,
+            operator: { kind: 'compiled-rule', concept: 'magnitude', drill: 'science-magnitude', answer: science.response },
+            provenance: {
+              traceIds: science.traceIds,
+              edges: [],
+              operatorId: 'check.magnitude'
+            }
+          });
+        }
+        this.recordGap(utterance);
+        this.workingMemory.note('observer', science.response);
+        this.noteAnswerMode('ask');
+        return finish({
+          mode: 'ask',
+          response: science.response,
+          provenance: EMPTY_PROVENANCE
         });
       }
     }

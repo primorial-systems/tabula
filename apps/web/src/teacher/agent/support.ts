@@ -197,6 +197,7 @@ export interface AnswerProvenance {
 export type ChatAnswer =
   | { mode: 'memorized'; response: string; confidence: number | null; cue: string | null; provenance: AnswerProvenance }
   | { mode: 'operator'; response: string; operator: OperatorResult; provenance: AnswerProvenance }
+  | { mode: 'conjecture'; response: string; conjecture: import('../science/conjecture').Conjecture; provenance: AnswerProvenance }
   | { mode: 'creative'; response: string; confidence: number | null; seedTraceIds: string[]; seedCount: number; grounded: boolean; hedged: boolean; templateIds: string[]; provenance: AnswerProvenance; arbitration?: ReplyArbitration }
   | { mode: 'ask'; response: string; provenance: AnswerProvenance; arbitration?: ReplyArbitration }
   | { mode: 'decline'; provenance: AnswerProvenance };

@@ -30,6 +30,7 @@ export interface ChatViewProps {
 const MODE_BADGE: Record<NonNullable<ConversationMessage['mode']>, { label: string; tone: string } | null> = {
   memorized: null,
   operator: { label: 'computed', tone: 'text-sky-300' },
+  conjecture: { label: 'conjecture', tone: 'text-cyan-300' },
   creative: { label: 'composed', tone: 'text-amber-300' },
   ask: { label: 'asking', tone: 'text-fuchsia-300' },
   hybrid: { label: 'from the teacher', tone: 'text-violet-300' },
@@ -44,6 +45,7 @@ const MODE_BADGE: Record<NonNullable<ConversationMessage['mode']>, { label: stri
 const IMPLIED_METER: Record<NonNullable<ConversationMessage['mode']>, ConversationMessage['meter'] | null> = {
   memorized: 'grounded',
   operator: 'grounded',
+  conjecture: 'conjectured',
   creative: 'composed',
   ask: 'abstained',
   hybrid: null,
@@ -53,6 +55,8 @@ const IMPLIED_METER: Record<NonNullable<ConversationMessage['mode']>, Conversati
 const METER_BADGE: Record<NonNullable<ConversationMessage['meter']>, { label: string; tone: string }> = {
   grounded: { label: 'grounded — cites memory', tone: 'text-emerald-300' },
   composed: { label: 'uncited claim', tone: 'text-rose-300' },
+  guessed: { label: 'labeled guess', tone: 'text-indigo-300' },
+  conjectured: { label: 'falsifiable conjecture', tone: 'text-cyan-300' },
   abstained: { label: 'abstained', tone: 'text-slate-400' }
 };
 

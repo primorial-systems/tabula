@@ -55,7 +55,7 @@ export const RELATION_PREDICATES: readonly RelationPredicate[] = [
 ];
 
 /** Where an edge came from — provenance decides priority on ties. */
-export type RelationOrigin = 'regex' | 'authored' | 'chaperone' | 'reading' | 'conceptnet';
+export type RelationOrigin = 'regex' | 'authored' | 'chaperone' | 'reading' | 'conceptnet' | 'conversation';
 
 /**
  * P14 CORROBORATION SOURCE CLASSES — the INDEPENDENT knowledge channels an
@@ -101,6 +101,7 @@ export function sourceClassForOrigin(origin: RelationOrigin): SourceClass {
   if (origin === 'chaperone') return 'definition';
   if (origin === 'reading') return 'reading';
   if (origin === 'conceptnet') return 'conceptnet';
+  if (origin === 'conversation') return 'conversation';
   return 'curriculum';
 }
 
@@ -264,7 +265,7 @@ export function reconcileRelations(
  * with "an independent source agrees").
  */
 export function mergeRelations(...lists: readonly (readonly Relation[])[]): Relation[] {
-  const originPriority: Record<RelationOrigin, number> = { regex: 0, authored: 1, chaperone: 2, reading: 3, conceptnet: 4 };
+  const originPriority: Record<RelationOrigin, number> = { regex: 0, authored: 1, chaperone: 2, reading: 3, conversation: 4, conceptnet: 5 };
   const seen = new Map<string, Relation>();
   const merged: Relation[] = [];
   for (const list of lists) {

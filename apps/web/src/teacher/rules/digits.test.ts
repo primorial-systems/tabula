@@ -52,6 +52,22 @@ describe('digits — positional arithmetic', () => {
     expect(digitValue(tSym('dig.mul', [digitsFromDecimal(1), digitsFromDecimal(1)]))).toBe(1);
   });
 
+  test('positional long division and modulo (TASKS #69 & #81)', () => {
+    expect(digitValue(tSym('dig.div', [digitsFromDecimal(1802), digitsFromDecimal(34)]))).toBe(53);
+    expect(digitValue(tSym('dig.mod', [digitsFromDecimal(1802), digitsFromDecimal(34)]))).toBe(0);
+    expect(digitValue(tSym('dig.div', [digitsFromDecimal(1_000_000), digitsFromDecimal(37)]))).toBe(27_027);
+    expect(digitValue(tSym('dig.mod', [digitsFromDecimal(1_000_000), digitsFromDecimal(37)]))).toBe(1);
+    expect(digitValue(tSym('dig.div', [digitsFromDecimal(0), digitsFromDecimal(42)]))).toBe(0);
+    expect(digitValue(tSym('dig.mod', [digitsFromDecimal(19), digitsFromDecimal(25)]))).toBe(19);
+    // Division by zero reduces to undecodable `dig.undefined` (decline, never loops or guesses).
+    const byZero = reduce(allStore(), tSym('dig.div', [digitsFromDecimal(42), digitsFromDecimal(0)]));
+    expect(byZero.outcome.status).toBe('normal');
+    if (byZero.outcome.status === 'normal') expect(digitsToDecimal(byZero.outcome.term)).toBeNull();
+    // 7-digit long division stays well inside RULE_DEFAULT_FUEL (10,000), vs >1,000,000 in Peano.
+    const fast = reduce(allStore(), tSym('dig.div', [digitsFromDecimal(1_000_000), digitsFromDecimal(37)]));
+    expect(fast.steps).toBeLessThan(3_000);
+  });
+
   test('underflow is an undecodable decline — never a wrong answer', () => {
     const { outcome } = reduce(allStore(), tSym('dig.sub', [digitsFromDecimal(3), digitsFromDecimal(5)]));
     expect(outcome.status).toBe('normal');

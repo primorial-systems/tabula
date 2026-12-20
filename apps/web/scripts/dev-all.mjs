@@ -39,7 +39,15 @@ const envPath = join(webDir, '.env');
 const hadEnv = loadEnvFile(envPath);
 const env = process.env;
 const smf = env.OBSERVER_SMF_WEIGHT;
-const gates = env.OBSERVER_GATES_FILE ?? '';
+const shippedSmfOffGates = resolve(webDir, '../../bench/calibration/conversation-gates-smf-off.json');
+const autoSmfOffGates =
+  env.OBSERVER_GATES_FILE === undefined && smf !== undefined && Number(smf) === 0 && existsSync(shippedSmfOffGates);
+const gates =
+  env.OBSERVER_GATES_FILE !== undefined
+    ? env.OBSERVER_GATES_FILE
+    : autoSmfOffGates
+      ? '../../bench/calibration/conversation-gates-smf-off.json'
+      : '';
 const corpus = env.OBSERVER_CORPUS ?? (existsSync(join(webDir, 'corpus')) ? 'corpus (default)' : '');
 const store = env.OBSERVER_STORE ?? 'sqlite (default)';
 const model = env.OBSERVER_CHAPERONE_MODEL ?? '';

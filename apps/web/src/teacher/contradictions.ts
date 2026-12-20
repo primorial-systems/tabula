@@ -38,7 +38,7 @@ export const MIN_POSITIVE_STRENGTH = 0.5;
 
 /** The provenance-priority bonus for a positive edge (regex is precision-first
  *  and validated; chaperone edges are the least validated source). */
-const PROVENANCE_BONUS: Record<RelationOrigin, number> = { regex: 0.15, authored: 0.1, chaperone: 0.05, reading: 0.05, conceptnet: 0.05 };
+const PROVENANCE_BONUS: Record<RelationOrigin, number> = { regex: 0.15, authored: 0.1, chaperone: 0.05, reading: 0.05, conceptnet: 0.05, conversation: 0.05 };
 
 /** The evidence weight of the denial side: a taught statement is explicit
  *  user testimony; a graded "No" is world feedback through the answer path. */

@@ -118,24 +118,38 @@ const LEAD_PROPERTY = /^is\s+((?:(?:the|a|an)\s+)?)([a-z]+)\s+([a-z]+)\??$/i;
 const LEAD_WHAT_DO = /^what\s+does\s+((?:(?:the|a|an)\s+)?)([a-z]+)\s+do\??$/i;
 const LEAD_WHAT_LIKE = /^what\s+is\s+((?:(?:the|a|an)\s+)?)([a-z]+)\s+like\??$/i;
 const LEAD_OPPOSITE = /^what\s+is\s+the\s+opposite\s+of\s+(.+)$/i;
-// P8 NEGATION STATEMENTS — declarative falsehoods the user teaches.
-const LEAD_IS_NOT_A = /^([a-z]+(?:\s+[a-z]+)*)\s+is\s+not\s+(?:a|an)\s+([a-z]+(?:\s+[a-z]+)*)$/i;
-const LEAD_DOES_NOT_HAVE = /^([a-z]+(?:\s+[a-z]+)*)\s+does\s+not\s+have\s+(?:(?:a|an|the)\s+)?([a-z]+(?:\s+[a-z]+)*)$/i;
-const LEAD_IS_NOT_MADE_OF = /^([a-z]+(?:\s+[a-z]+)*)\s+is\s+not\s+made\s+of\s+([a-z]+(?:\s+[a-z]+)*)$/i;
+// P8 NEGATION STATEMENTS — declarative falsehoods and conversational corrections the user teaches.
+const CORRECTION_PREFIX = /^(?:(?:no|nope|nah|wrong|incorrect|actually|wait|not true|that is wrong|thats wrong|that's wrong)\s+)+/i;
+const LEAD_IS_NOT_A = /^(?:(?:a|an|the)\s+)?([a-z]+(?:\s+[a-z]+)*?)\s+(?:is\s+not|isn'?t|are\s+not|aren'?t)\s+(?:(?:a|an|the)\s+)?(?:(?:kind|type|sort)\s+of\s+)?([a-z]+(?:\s+[a-z]+)*)$/i;
+const LEAD_DOES_NOT_HAVE = /^(?:(?:a|an|the)\s+)?([a-z]+(?:\s+[a-z]+)*?)\s+(?:does\s+not|doesn'?t|do\s+not|don'?t)\s+have\s+(?:(?:a|an|the|any)\s+)?([a-z]+(?:\s+[a-z]+)*)$/i;
+const LEAD_IS_NOT_MADE_OF = /^(?:(?:a|an|the)\s+)?([a-z]+(?:\s+[a-z]+)*?)\s+(?:is\s+not|isn'?t|are\s+not|aren'?t)\s+made\s+(?:of|from)\s+(?:(?:a|an|the)\s+)?([a-z]+(?:\s+[a-z]+)*)$/i;
+const LEAD_CANNOT = /^(?:(?:a|an|the)\s+)?([a-z]+(?:\s+[a-z]+)*?)\s+(?:cannot|can\s+not|can'?t)\s+([a-z]+)$/i;
 
 /**
- * Parse a declarative negative statement ("golf is not a bird", "a bird does
- * not have wheels") into the confirmed-false claim it teaches (P8). Null for
- * anything else — only explicit falsehoods become negations.
+ * Parse a declarative negative statement ("golf is not a bird", "no, a cow
+ * does not have a tail", "a penguin cannot fly") into the confirmed-false
+ * claim it teaches (P8 / task 45). Null for anything else — questions and
+ * non-negations never match.
  */
-export function parseNegationStatement(text: string): { subject: string; predicate: 'is-a' | 'has-part' | 'made-of'; object: string } | null {
-  const cleaned = clean(text);
-  const isNotA = cleaned.match(LEAD_IS_NOT_A);
-  if (isNotA !== null) return { subject: isNotA[1], predicate: 'is-a', object: isNotA[2] };
-  const doesNotHave = cleaned.match(LEAD_DOES_NOT_HAVE);
-  if (doesNotHave !== null) return { subject: doesNotHave[1], predicate: 'has-part', object: doesNotHave[2] };
-  const isNotMadeOf = cleaned.match(LEAD_IS_NOT_MADE_OF);
-  if (isNotMadeOf !== null) return { subject: isNotMadeOf[1], predicate: 'made-of', object: isNotMadeOf[2] };
+export function parseNegationStatement(text: string): {
+  subject: string;
+  predicate: 'is-a' | 'has-part' | 'made-of' | 'capable-of';
+  object: string;
+  wasCorrection: boolean;
+} | null {
+  if (/\?\s*$/.test(text.trim())) return null;
+  const rawCleaned = clean(text);
+  const stripped = rawCleaned.replace(CORRECTION_PREFIX, '').trim();
+  const wasCorrection = stripped !== rawCleaned;
+  if (stripped.length === 0) return null;
+  const isNotMadeOf = stripped.match(LEAD_IS_NOT_MADE_OF);
+  if (isNotMadeOf !== null) return { subject: stripArticles(isNotMadeOf[1]), predicate: 'made-of', object: stripArticles(isNotMadeOf[2]), wasCorrection };
+  const doesNotHave = stripped.match(LEAD_DOES_NOT_HAVE);
+  if (doesNotHave !== null) return { subject: stripArticles(doesNotHave[1]), predicate: 'has-part', object: stripArticles(doesNotHave[2]), wasCorrection };
+  const cannot = stripped.match(LEAD_CANNOT);
+  if (cannot !== null) return { subject: stripArticles(cannot[1]), predicate: 'capable-of', object: stripArticles(cannot[2]), wasCorrection };
+  const isNotA = stripped.match(LEAD_IS_NOT_A);
+  if (isNotA !== null) return { subject: stripArticles(isNotA[1]), predicate: 'is-a', object: stripArticles(isNotA[2]), wasCorrection };
   return null;
 }
 const LEAD_COUNT = /^how many\s+(words|phrases|things)\s+(?:do you know|have you learned|do you remember|do you have)\s*/i;
@@ -1176,19 +1190,22 @@ export function applyOperator(utterance: string, ctx: OperatorContext): Operator
   const whereLead = text.match(LEAD_WHERE);
   if (whereLead) {
     const object = singleWord(whereLead[1]);
-    if (object !== null && ctx.isTaught(object)) {
-      const definition = ctx.definitionOf(object).toLowerCase();
-      const location = matchLocationClause(definition);
-      if (location !== null) {
-        return {
-          kind: 'where',
-          object,
-          place: location.place,
-          answer: `${object.charAt(0).toUpperCase() + object.slice(1)} is ${location.preposition} ${location.article} ${location.place}.`
-        };
+    if (object !== null) {
+      if (ctx.isTaught(object)) {
+        const definition = ctx.definitionOf(object).toLowerCase();
+        const location = matchLocationClause(definition);
+        if (location !== null) {
+          return {
+            kind: 'where',
+            object,
+            place: location.place,
+            answer: `${object.charAt(0).toUpperCase() + object.slice(1)} is ${location.preposition} ${location.article} ${location.place}.`
+          };
+        }
       }
-      // The relation graph: a located-in edge read, ingested or inherited
-      // through is-a — the definition clause above is only the taught one.
+      // The relation graph: a located-in edge read, ingested, learned in
+      // conversation, or inherited through is-a — available even when the
+      // word has no dictionary definition clause of its own (e.g., "zebu" or "Zeus").
       if (ctx.relations !== undefined) {
         const relations = ctx.relations();
         const places = edgeObjects(relations, object, 'located-in', denied);
@@ -1204,17 +1221,19 @@ export function applyOperator(utterance: string, ctx: OperatorContext): Operator
           };
         }
       }
-      // P1 graded fallback: the loose bindings may hold a located-in edge the
-      // precision graph (and the definition's own clause) does not.
-      const recalled = holographicOpen(ctx, object, 'located-in');
-      if (recalled !== null) {
-        return {
-          kind: 'where',
-          object,
-          place: recalled.objects[0],
-          score: recalled.topScore,
-          answer: `${openHedge(recalled.topScore)} ${object} is ${recalled.objects[0]}.`
-        };
+      if (ctx.isTaught(object)) {
+        // P1 graded fallback: the loose bindings may hold a located-in edge the
+        // precision graph (and the definition's own clause) does not.
+        const recalled = holographicOpen(ctx, object, 'located-in');
+        if (recalled !== null) {
+          return {
+            kind: 'where',
+            object,
+            place: recalled.objects[0],
+            score: recalled.topScore,
+            answer: `${openHedge(recalled.topScore)} ${object} is ${recalled.objects[0]}.`
+          };
+        }
       }
     }
   }

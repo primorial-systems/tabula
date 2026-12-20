@@ -34,7 +34,7 @@
 import type { ChatAnswer } from './agent/support';
 
 export type SpeechAct = 'assertion' | 'question' | 'decline';
-export type MeterCategory = 'grounded' | 'composed' | 'abstained';
+export type MeterCategory = 'grounded' | 'composed' | 'guessed' | 'conjectured' | 'abstained';
 
 export interface SpeechReading {
   act: SpeechAct;
@@ -76,6 +76,7 @@ const DECLINE_SHAPES: readonly RegExp[] = [
  * grounding score keep measuring the same thing they always did.
  */
 export const UNGROUNDED_LEAD = 'I have nothing grounded to say about that yet — these are only words I put together:';
+export const GUESS_LEAD = "I'd guess ";
 export function speakUngrounded(sentence: string): string {
   return `${UNGROUNDED_LEAD} “${sentence.trim()}”`;
 }
@@ -108,7 +109,14 @@ function citesMemory(answer: ChatAnswer): boolean {
 /** The meter reading for one chat answer. */
 export function readSpeech(answer: ChatAnswer): SpeechReading {
   if (answer.mode === 'decline') return { act: 'decline', meter: 'abstained', unbacked: false };
+  if (answer.mode === 'conjecture') return { act: 'assertion', meter: 'conjectured', unbacked: false };
   const act = speechActOf(answer.response);
+  // Task 46: a labeled guess ("I'd guess ... — is that right?") carries a
+  // trailing confirmation question AND cites the inference/analogy edges it
+  // extrapolated from; it counts in its own 'guessed' meter category.
+  if (answer.response.trim().startsWith(GUESS_LEAD) && citesMemory(answer)) {
+    return { act, meter: 'guessed', unbacked: false };
+  }
   if (act !== 'assertion') return { act, meter: 'abstained', unbacked: false };
   // Memorized and operator answers are recall or computation by construction:
   // the trace or the operator IS the backing, whether or not the provenance

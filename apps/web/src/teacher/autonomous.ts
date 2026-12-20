@@ -171,6 +171,21 @@ export async function runAutonomousCycle(
     }
   }
 
+  // 2.5 SCIENCE MAGNITUDE CURRICULUM (TASK #103): once the measurement strand's
+  //     `magnitude` concept is learned, ingest one `TAUGHT_MAGNITUDES` sentence
+  //     per cycle into memory with provenance instead of reading it from a constant.
+  if (teacher.tryState('magnitude')?.traceId != null) {
+    const taughtMag = teacher.teachNextCurriculumMagnitude();
+    if (taughtMag !== null) {
+      phrasesTaught += 1;
+      events.push({
+        role: 'system',
+        text: `learned magnitude bound (${taughtMag.what}): "${taughtMag.sentence}"`,
+        meta: 'word'
+      });
+    }
+  }
+
   // 3. SPACED-REPETITION REVIEWS — due words get asked and graded, which is
   //    what keeps the well-worn tracks well-worn (decay + reinforcement).
   //    `nextReview` falls back to NEW words when nothing is due — those are

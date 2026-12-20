@@ -41,6 +41,7 @@
  * and a stuck term is an honest decline rather than a fabricated answer.
  */
 
+import { digitsFromDecimal, digitsToDecimal } from './digits';
 import { natFromDecimal, natToDecimal } from './peano';
 import { tSym, termBits, tVar, type Term } from './terms';
 import type { RewriteRule } from './types';
@@ -68,13 +69,26 @@ const rule = (id: string, lhs: Term, rhs: Term): RewriteRule => ({
 });
 
 const q = (numerator: Term, denominator: Term): Term => tSym('rat.q', [numerator, denominator]);
+const dq = (numerator: Term, denominator: Term): Term => tSym('rat.dq', [numerator, denominator]);
 const gcd = (left: Term, right: Term): Term => tSym('rat.gcd', [left, right]);
+const dgcd = (left: Term, right: Term): Term => tSym('rat.dgcd', [left, right]);
 const add = (left: Term, right: Term): Term => tSym('nat.add', [left, right]);
 const sub = (left: Term, right: Term): Term => tSym('nat.sub', [left, right]);
 const mul = (left: Term, right: Term): Term => tSym('nat.mul', [left, right]);
 const div = (left: Term, right: Term): Term => tSym('nat.div', [left, right]);
 const eq = (left: Term, right: Term): Term => tSym('nat.eq', [left, right]);
 const mod = (left: Term, right: Term): Term => tSym('nat.mod', [left, right]);
+const dadd = (left: Term, right: Term): Term => tSym('dig.add', [left, right]);
+const dsub = (left: Term, right: Term): Term => tSym('dig.sub', [left, right]);
+const dmul = (left: Term, right: Term): Term => tSym('dig.mul', [left, right]);
+const ddiv = (left: Term, right: Term): Term => tSym('dig.div', [left, right]);
+const dmod = (left: Term, right: Term): Term => tSym('dig.mod', [left, right]);
+const dlt = (left: Term, right: Term): Term => tSym('dig.lt', [left, right]);
+const deq = (left: Term, right: Term): Term => tSym('dig.eq', [left, right]);
+const disZero = (term: Term): Term => tSym('dig.isZero', [term]);
+const dnonEmpty = (term: Term): Term => tSym('dig.nonEmpty', [tSym('dig.trim', [term])]);
+const ZERO_DIG = digitsFromDecimal(0);
+const ONE_DIG = digitsFromDecimal(1);
 const ite = (condition: Term, then: Term, otherwise: Term): Term => tSym('ite', [condition, then, otherwise]);
 
 /** A term nothing reduces and nothing decodes: the honest end of 1/0. */
@@ -105,7 +119,42 @@ export const RAT_RULES: RewriteRule[] = [
 
   // ── comparison, for the guards that need it ───────────────────────────
   rule('rat.lt', tSym('rat.lt', [q(a, b), q(c, d)]), tSym('nat.lt', [mul(a, d), mul(c, b)])),
-  rule('rat.eq', tSym('rat.eq', [q(a, b), q(c, d)]), eq(mul(a, d), mul(c, b)))
+  rule('rat.eq', tSym('rat.eq', [q(a, b), q(c, d)]), eq(mul(a, d), mul(c, b))),
+
+  // ── digit-backed rationals `rat.dq` (TASKS #81) ───────────────────────
+  // Same exact rational algebra over positional LSF digit lists (`dig.*`),
+  // removing the unary Peano ceiling on multi-dollar decimals and percentages
+  // while leaving `nat.gcd` completely unauthored.
+  rule('rat.dgcd', dgcd(x, y), ite(disZero(y), dnonEmpty(x), dgcd(y, dmod(x, y)))),
+  rule(
+    'rat.dnorm',
+    tSym('rat.norm', [dq(x, y)]),
+    ite(disZero(x), dq(ZERO_DIG, ONE_DIG), tSym('rat.dnormBy', [x, y, dgcd(x, y)]))
+  ),
+  rule('rat.dnormBy', tSym('rat.dnormBy', [x, y, d]), dq(ddiv(x, d), ddiv(y, d))),
+  rule(
+    'rat.dadd',
+    tSym('rat.add', [dq(a, b), dq(c, d)]),
+    tSym('rat.norm', [dq(dadd(dmul(a, d), dmul(c, b)), dmul(b, d))])
+  ),
+  rule(
+    'rat.dsub',
+    tSym('rat.sub', [dq(a, b), dq(c, d)]),
+    tSym('rat.dsubTerms', [dmul(a, d), dmul(c, b), dmul(b, d)])
+  ),
+  rule(
+    'rat.dsubTerms',
+    tSym('rat.dsubTerms', [a, b, c]),
+    ite(dlt(a, b), RAT_UNDEFINED, tSym('rat.norm', [dq(dsub(a, b), c)]))
+  ),
+  rule('rat.dmul', tSym('rat.mul', [dq(a, b), dq(c, d)]), tSym('rat.norm', [dq(dmul(a, c), dmul(b, d))])),
+  rule(
+    'rat.ddiv',
+    tSym('rat.div', [dq(a, b), dq(c, d)]),
+    ite(disZero(c), RAT_UNDEFINED, tSym('rat.norm', [dq(dmul(a, d), dmul(b, c))]))
+  ),
+  rule('rat.dlt', tSym('rat.lt', [dq(a, b), dq(c, d)]), dlt(dmul(a, d), dmul(c, b))),
+  rule('rat.deq', tSym('rat.eq', [dq(a, b), dq(c, d)]), deq(dmul(a, d), dmul(c, b)))
 ];
 
 /** The greatest common divisor, for building normalised terms directly. */
@@ -186,10 +235,18 @@ export function rationalFromFraction(text: string): Rational | null {
   return pair === undefined ? null : rational(pair[0], pair[1]);
 }
 
-/** The engine term for a rational (non-negative only: the deck has no sign). */
+/** The engine term for a rational (digit-backed `rat.dq`, non-negative only). */
 export function ratTerm(value: Rational): Term | null {
   if (value.numerator < 0) return null;
-  return q(natFromDecimal(value.numerator), natFromDecimal(value.denominator));
+  const norm = rational(value.numerator, value.denominator);
+  return dq(digitsFromDecimal(norm.numerator), digitsFromDecimal(norm.denominator));
+}
+
+/** Legacy unary Peano rational term (`rat.q`), retained for direct Peano tests. */
+export function ratPeanoTerm(value: Rational): Term | null {
+  if (value.numerator < 0) return null;
+  const norm = rational(value.numerator, value.denominator);
+  return q(natFromDecimal(norm.numerator), natFromDecimal(norm.denominator));
 }
 
 /**
@@ -223,13 +280,22 @@ export function sayRational(value: Rational): string {
   return `${negative ? '-' : ''}${whole}${fraction.length > 0 ? `.${fraction}` : ''}`;
 }
 
-/** Read a `rat.q` normal form back out of the engine. */
+/** Read a `rat.q` or `rat.dq` normal form back out of the engine. */
 export function ratToDecimal(term: Term): string | null {
-  if (term.t !== 'sym' || term.head !== 'rat.q' || term.args.length !== 2) return null;
-  const numerator = natToDecimal(term.args[0]);
-  const denominator = natToDecimal(term.args[1]);
-  if (numerator === null || denominator === null || denominator === 0) return null;
-  return sayRational({ numerator, denominator });
+  if (term.t !== 'sym' || term.args.length !== 2) return null;
+  if (term.head === 'rat.q') {
+    const numerator = natToDecimal(term.args[0]);
+    const denominator = natToDecimal(term.args[1]);
+    if (numerator === null || denominator === null || denominator === 0) return null;
+    return sayRational({ numerator, denominator });
+  }
+  if (term.head === 'rat.dq') {
+    const numerator = digitsToDecimal(term.args[0]);
+    const denominator = digitsToDecimal(term.args[1]);
+    if (numerator === null || denominator === null || denominator === 0) return null;
+    return sayRational({ numerator, denominator });
+  }
+  return null;
 }
 
 // ── exact arithmetic on Rational, for the readers' own guards ───────────

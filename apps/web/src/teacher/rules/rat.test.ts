@@ -126,4 +126,13 @@ describe('rationals — exact, and normalised after every step', () => {
     expect(ratIsWhole(rational(4, 2))).toBe(true);
     expect(ratIsWhole(rational(5, 2))).toBe(false);
   });
+
+  test('digit-backed rationals derive multi-dollar cents without hitting unary Peano ceilings (TASKS #81)', () => {
+    // $53.90 - $39.33 = 539/10 - 3933/100 = 1457/100 = 14.57
+    const term = op('rat.sub', q(539, 10), q(3933, 100));
+    const reduction = reduce(store(), term, { fuel: 20_000 });
+    expect(reduction.outcome.status).toBe('normal');
+    expect(reduction.outcome.status === 'normal' ? ratToDecimal(reduction.outcome.term) : null).toBe('14.57');
+    expect(reduction.steps).toBeLessThan(6_000);
+  });
 });

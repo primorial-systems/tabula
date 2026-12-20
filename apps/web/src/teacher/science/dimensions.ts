@@ -318,6 +318,11 @@ export function unitFor(text: string): Unit | null {
     const singular = BY_NAME.get(word.slice(0, -1));
     if (singular !== undefined) return singular;
   }
+  if (word.includes(' per ')) {
+    const normalized = word.replace(/^([a-z]+?)s\s+per\s+/, '$1 per ');
+    const compound = BY_NAME.get(normalized);
+    if (compound !== undefined) return compound;
+  }
   return null;
 }
 

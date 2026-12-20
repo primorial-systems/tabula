@@ -122,7 +122,14 @@ const positive = (value: string | undefined): number | undefined => {
 const CURRICULUM_EVERY = positive(process.env.OBSERVER_CURRICULUM_EVERY);
 const CURRICULUM_BUDGET = positive(process.env.OBSERVER_CURRICULUM_BUDGET);
 
-const GATES_FILE = process.env.OBSERVER_GATES_FILE ?? '';
+const SHIPPED_SMF_OFF_GATES = new URL('../../../../bench/calibration/conversation-gates-smf-off.json', import.meta.url).pathname;
+const SMF_OFF_ACTIVE = process.env.OBSERVER_SMF_WEIGHT !== undefined && Number(process.env.OBSERVER_SMF_WEIGHT) === 0;
+const GATES_FILE =
+  process.env.OBSERVER_GATES_FILE !== undefined
+    ? process.env.OBSERVER_GATES_FILE
+    : SMF_OFF_ACTIVE && existsSync(SHIPPED_SMF_OFF_GATES)
+      ? SHIPPED_SMF_OFF_GATES
+      : '';
 
 /** Apply the calibrated gates artifact BEFORE the observer boots, so every
  *  gate read during restore and the first turns already sees the fitted
