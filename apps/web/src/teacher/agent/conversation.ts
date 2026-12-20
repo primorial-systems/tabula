@@ -193,19 +193,45 @@ export function ConversationMixin<TBase extends Constructor<TeacherAgentCore & C
       if (cue.length === 0) {
         return { utterance, response: null, confidence: null, traceId: null, cue: null, kind: null };
       }
+      // Expand common conversational contractions ("whats your name" / "what's your name"
+      // -> "what is your name") as a secondary exact-cue candidate when the literal form
+      // has no exact match.
+      const expandedCue = cue
+        .replace(/\bwhat'?s\b/g, 'what is')
+        .replace(/\bwho'?s\b/g, 'who is')
+        .replace(/\bhow'?s\b/g, 'how is')
+        .replace(/\bwhere'?s\b/g, 'where is')
+        .replace(/\bthat'?s\b/g, 'that is')
+        .replace(/\bi'?m\b/g, 'i am')
+        .replace(/\byou'?re\b/g, 'you are')
+        .replace(/\bdon'?t\b/g, 'do not')
+        .replace(/\bcan'?t\b/g, 'cannot')
+        .replace(/\s+/g, ' ')
+        .trim();
+
       // The field is ALREADY excited for the utterance: chatAnswer calls this
       // immediately after respond(resolved/utterance), whose exciteAndSettle
       // left the field settled. Recall here is a pure read — an extra
       // excitation pass would perturb the field and shift every later recall
       // score (the drill suite's small banks depend on a fixed pass count).
-      const results = this.session.recall(cue, 10);
-      let target: RecallResult | null = null;
-      for (const result of results) {
-        if (result.trace.metadata?.kind !== 'conversation') continue;
-        const resultCue = result.trace.metadata?.cue;
-        if (typeof resultCue === 'string' && resultCue.trim().toLowerCase().replace(/[?!.]+$/, '') === cue) {
-          target = result;
-          break;
+      const findMatch = (candidateCue: string): { target: RecallResult | null; results: RecallResult[] } => {
+        const results = this.session.recall(candidateCue, 10);
+        for (const result of results) {
+          if (result.trace.metadata?.kind !== 'conversation') continue;
+          const resultCue = result.trace.metadata?.cue;
+          if (typeof resultCue === 'string' && resultCue.trim().toLowerCase().replace(/[?!.]+$/, '') === candidateCue) {
+            return { target: result, results };
+          }
+        }
+        return { target: null, results };
+      };
+
+      let { target, results } = findMatch(cue);
+      if ((target === null || target.score < CONVERSATION_EXACT_RECALL_FLOOR) && expandedCue !== cue) {
+        const fallback = findMatch(expandedCue);
+        if (fallback.target !== null && fallback.target.score >= CONVERSATION_EXACT_RECALL_FLOOR) {
+          target = fallback.target;
+          results = fallback.results;
         }
       }
       if (target === null || target.score < CONVERSATION_EXACT_RECALL_FLOOR) {

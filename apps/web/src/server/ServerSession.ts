@@ -575,9 +575,43 @@ export class ServerSession {
   tryTeachReply(utterance: string): { handled: boolean; message: string } | null {
     if (this.teacher === null) throw new Error('observer not booted');
     const teacher = this.teacher;
+    const trimmed = utterance.trim();
+    if (trimmed.length === 0) return null;
 
-    const ruleReply = teacher.tryTeachReply(utterance);
-    if (ruleReply !== null) return { handled: true, message: ruleReply.message };
+    // A user question ("how are you?", "whats your name?", "what is 2 + 2?") is
+    // asking the observer — NEVER offering a rule body or gap definition.
+    if (
+      trimmed.endsWith('?') ||
+      /^(?:how|what|whats|what's|who|whos|who's|where|wheres|where's|when|why|which|can|could|is|are|do|does|did|will|would|should|have|has)\b/i.test(
+        trimmed
+      )
+    ) {
+      return null;
+    }
+
+    // Background classroom drills leave open entries in `pendingRuleQuestions`
+    // (such as slot-less `commutative property`). Only intercept chat turns that
+    // actually address a rule or name one of the pending rule families.
+    const lower = trimmed.toLowerCase();
+    const pendingRules = teacher
+      .pendingRuleQuestionsView()
+      .filter((q) => typeof q?.drill === 'string' && typeof q?.concept === 'string');
+    if (pendingRules.length > 0) {
+      const addressesRule =
+        /^to\s+find\s+the\b/i.test(trimmed) ||
+        /\bif\b[\s\S]+\botherwise\b/i.test(trimmed) ||
+        /\brule\b/i.test(trimmed) ||
+        pendingRules.some(
+          (q) =>
+            lower.includes(q.concept.toLowerCase()) ||
+            lower.includes(q.drill.toLowerCase()) ||
+            (q.drill === 'gcf' && /\bgcd\b/.test(lower))
+        );
+      if (addressesRule) {
+        const ruleReply = teacher.tryTeachReply(utterance);
+        if (ruleReply !== null) return { handled: true, message: ruleReply.message };
+      }
+    }
 
     const gaps = teacher.listGaps();
     if (gaps.length === 0) return null;

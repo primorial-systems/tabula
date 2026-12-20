@@ -267,4 +267,42 @@ describe('teach-reply never crashes on stale record state', () => {
       await server.shutdown();
     }
   }, 60000);
+
+  it('background pending rule questions never hijack normal chat questions like "how are you?" or "whats your name?"', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tabula-pending-rule-chat-'));
+    dirs.push(dir);
+    const server = new ServerSession({ dataDir: dir, words: 12, conversation: false, tickImmediately: false, train: false });
+    await server.boot();
+    try {
+      const teacher = server.teacher!;
+      teacher.teachResponse({ cue: 'how are you', response: 'I am well, thank you for asking.' });
+      teacher.teachResponse({ cue: 'what is your name', response: 'My name is Observer.' });
+      // Simulate the autonomous drill loop leaving a slot-less pending rule question open:
+      teacher.notePendingRuleQuestion('commutative property', 'commutative');
+      teacher.notePendingRuleQuestion('greatest common factor', 'gcf');
+
+      // Normal chat questions and greetings MUST return null from tryTeachReply
+      // so useChat falls straight through to chatAnswer:
+      expect(server.tryTeachReply('how are you?')).toBeNull();
+      expect(server.tryTeachReply('whats your name?')).toBeNull();
+      expect(server.tryTeachReply('hello')).toBeNull();
+
+      const howAns = teacher.chatAnswer('how are you?');
+      expect(howAns.mode).toBe('memorized');
+      if (howAns.mode !== 'decline') expect(howAns.response).toBe('I am well, thank you for asking.');
+
+      const nameAns = teacher.chatAnswer('whats your name?');
+      expect(nameAns.mode).toBe('memorized');
+      if (nameAns.mode !== 'decline') expect(nameAns.response).toBe('My name is Observer.');
+
+      // Explicit rule-teaching utterances STILL route through tryTeachReply:
+      const taughtRule = server.tryTeachReply(
+        'to find the gcd of a and b: if b is zero the answer is a; otherwise it is the gcd of b and the remainder of a divided by b'
+      );
+      expect(taughtRule).not.toBeNull();
+      expect(taughtRule!.handled).toBe(true);
+    } finally {
+      await server.shutdown();
+    }
+  }, 60000);
 });
