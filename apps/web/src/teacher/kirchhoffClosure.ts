@@ -578,20 +578,23 @@ export function rankKirchhoffCuriosityCandidates(input: {
     }
   }
 
-  // Shortest series resistance `R(a ->* b)` cache via Dijkstra/BFS over `is-a` parents:
+  // Shortest series resistance `R(a ->* b)` cache via bounded BFS over `is-a` parents:
+  const MAX_ANC_NODES = 64;
   const ancestorsCache = new Map<string, Map<string, number>>();
   const ancestorsOf = (start: string): Map<string, number> => {
     const hit = ancestorsCache.get(start);
     if (hit !== undefined) return hit;
     const dist = new Map<string, number>([[start, 0]]);
     const queue: string[] = [start];
-    while (queue.length > 0) {
-      const cur = queue.shift()!;
+    let qHead = 0;
+    while (qHead < queue.length && dist.size < MAX_ANC_NODES) {
+      const cur = queue[qHead++];
       const dCur = dist.get(cur)!;
       for (const { parent, g } of isAParents.get(cur) ?? []) {
         const dNext = dCur + 1 / g;
         const prev = dist.get(parent);
         if (prev === undefined || dNext < prev - 1e-9) {
+          if (prev === undefined && dist.size >= MAX_ANC_NODES) break;
           dist.set(parent, dNext);
           queue.push(parent);
         }
@@ -601,20 +604,24 @@ export function rankKirchhoffCuriosityCandidates(input: {
     return dist;
   };
 
-  // Reverse `is-a` descendants `desc(u)` with series resistance `R(desc ->* u)`:
+  // Reverse `is-a` descendants `desc(u)` with series resistance `R(desc ->* u)`
+  // (bounded at 256 descendants so 100k-edge ConceptNet root hubs stay < 5 ms):
+  const MAX_DESC_NODES = 256;
   const descendantsCache = new Map<string, Map<string, number>>();
   const descendantsOf = (hub: string): Map<string, number> => {
     const hit = descendantsCache.get(hub);
     if (hit !== undefined) return hit;
     const dist = new Map<string, number>([[hub, 0]]);
     const queue: string[] = [hub];
-    while (queue.length > 0) {
-      const cur = queue.shift()!;
+    let qHead = 0;
+    while (qHead < queue.length && dist.size < MAX_DESC_NODES) {
+      const cur = queue[qHead++];
       const dCur = dist.get(cur)!;
       for (const { child, g } of isAChildren.get(cur) ?? []) {
         const dNext = dCur + 1 / g;
         const prev = dist.get(child);
         if (prev === undefined || dNext < prev - 1e-9) {
+          if (prev === undefined && dist.size >= MAX_DESC_NODES) break;
           dist.set(child, dNext);
           queue.push(child);
         }
@@ -753,6 +760,8 @@ export function rankKirchhoffCuriosityCandidates(input: {
  * Discover structural bridge and hub-property curiosity candidates directly
  * from a fragmented relation graph and rank them by `E[ΔH_Kirchhoff]`.
  */
+const DISCOVER_CURIOSITY_CACHE = new WeakMap<readonly Relation[], RankedKirchhoffQuestion[]>();
+
 export function discoverKirchhoffCuriosityQuestions(input: {
   relations: readonly Relation[];
   negations?: readonly Negation[];
@@ -761,6 +770,10 @@ export function discoverKirchhoffCuriosityQuestions(input: {
 }): RankedKirchhoffQuestion[] {
   const { relations } = input;
   const maxCands = input.maxCandidates ?? 96;
+  if (input.concepts === undefined && maxCands === 96) {
+    const cached = DISCOVER_CURIOSITY_CACHE.get(relations);
+    if (cached !== undefined) return cached;
+  }
   const hasParent = new Set<string>();
   const childCount = new Map<string, number>();
   const propCount = new Map<string, number>();
@@ -805,10 +818,14 @@ export function discoverKirchhoffCuriosityQuestions(input: {
     if (candidates.length >= maxCands) break;
   }
 
-  return rankKirchhoffCuriosityCandidates({
+  const result = rankKirchhoffCuriosityCandidates({
     relations,
     negations: input.negations,
     concepts: input.concepts,
     candidates
   });
+  if (input.concepts === undefined && maxCands === 96) {
+    DISCOVER_CURIOSITY_CACHE.set(relations, result);
+  }
+  return result;
 }
