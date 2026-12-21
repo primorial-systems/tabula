@@ -25,8 +25,36 @@
  * that costs one set difference.)
  */
 
-import { isATypeOf, type DeniedClaim } from '../chain';
+import { type DeniedClaim } from '../chain';
 import type { Negation, Relation, RelationPredicate } from '../relations';
+
+const MAX_ISA_DEPTH = 4;
+
+interface CounterRelationIndex {
+  isAChildren: Map<string, string[]>;
+  directEdges: Set<string>;
+}
+
+const COUNTER_INDEX_CACHE = new WeakMap<readonly Relation[], CounterRelationIndex>();
+
+function counterIndexOf(relations: readonly Relation[]): CounterRelationIndex {
+  let index = COUNTER_INDEX_CACHE.get(relations);
+  if (index === undefined) {
+    const isAChildren = new Map<string, string[]>();
+    const directEdges = new Set<string>();
+    for (const r of relations) {
+      directEdges.add(`${r.subject}\u0000${r.predicate}\u0000${r.object}`);
+      if (r.predicate === 'is-a') {
+        const list = isAChildren.get(r.object);
+        if (list === undefined) isAChildren.set(r.object, [r.subject]);
+        else if (!list.includes(r.subject)) list.push(r.subject);
+      }
+    }
+    index = { isAChildren, directEdges };
+    COUNTER_INDEX_CACHE.set(relations, index);
+  }
+  return index;
+}
 
 /** The universal being tested: every member of `klass` <predicate> `object`. */
 export interface UniversalClaim {
@@ -53,33 +81,37 @@ export type CounterVerdict =
 
 /**
  * Every word the graph knows to be a kind of `klass`, the class itself
- * excluded. Walks `is-a` transitively, so a robin reached through "songbird"
- * counts. Linear in the graph per call — the caller is expected to be asking
- * about one class at a time, not sweeping the whole vocabulary.
+ * excluded. Walks reverse `is-a` edges up to `MAX_ISA_DEPTH` (4 hops, matching
+ * `isATypeOf`), so a robin reached through "songbird" counts while avoiding an
+ * O(|V| * |E|) scan across 100k+ ConceptNet edges.
  */
 export function instancesOf(relations: readonly Relation[], klass: string, denied?: DeniedClaim): string[] {
-  const candidates = new Set<string>();
-  for (const relation of relations) {
-    if (relation.predicate === 'is-a') candidates.add(relation.subject);
+  const { isAChildren } = counterIndexOf(relations);
+  const frontier = [klass];
+  const visited = new Set<string>([klass]);
+  const result: string[] = [];
+
+  for (let depth = 0; depth < MAX_ISA_DEPTH && frontier.length > 0; depth += 1) {
+    const next: string[] = [];
+    for (const parent of frontier) {
+      const children = isAChildren.get(parent);
+      if (children === undefined) continue;
+      for (const child of children) {
+        if (denied !== undefined && denied(child, 'is-a', parent)) continue;
+        if (!visited.has(child)) {
+          visited.add(child);
+          next.push(child);
+          if (denied === undefined || !denied(child, 'is-a', klass)) {
+            result.push(child);
+          }
+        }
+      }
+    }
+    frontier.length = 0;
+    for (const node of next) frontier.push(node);
   }
-  candidates.delete(klass);
-  return [...candidates].filter((word) => isATypeOf(relations, word, klass, denied)).sort();
-}
 
-/** Does this instance hold the edge directly? (Inheritance is not evidence:
- *  an edge the instance only has BECAUSE of the class cannot test the class.) */
-function holdsDirectly(relations: readonly Relation[], subject: string, predicate: string, object: string): boolean {
-  return relations.some((relation) => relation.subject === subject && relation.predicate === predicate && relation.object === object);
-}
-
-/** The recorded No for this instance, if there is one. */
-function denialFor(
-  negations: readonly Negation[],
-  subject: string,
-  predicate: string,
-  object: string
-): Negation | null {
-  return negations.find((no) => no.subject === subject && no.predicate === predicate && no.object === object) ?? null;
+  return result.sort();
 }
 
 export function checkCounter(
@@ -88,14 +120,22 @@ export function checkCounter(
   claim: UniversalClaim,
   denied?: DeniedClaim
 ): CounterVerdict {
+  const { directEdges } = counterIndexOf(relations);
   const witnesses = new Set(claim.witnesses ?? []);
   const instances = instancesOf(relations, claim.klass, denied);
   const supported: string[] = [];
   const silent: string[] = [];
 
+  const denialsBySubject = new Map<string, Negation>();
+  for (const no of negations) {
+    if (no.predicate === claim.predicate && no.object === claim.object && !denialsBySubject.has(no.subject)) {
+      denialsBySubject.set(no.subject, no);
+    }
+  }
+
   for (const instance of instances) {
-    const no = denialFor(negations, instance, claim.predicate, claim.object);
-    if (no !== null) {
+    const no = denialsBySubject.get(instance);
+    if (no !== null && no !== undefined) {
       return {
         verdict: 'refuted',
         counterexample: { instance, evidence: no.evidence },
@@ -104,7 +144,7 @@ export function checkCounter(
         detail: `${instance} is a ${claim.klass} and does not: ${claim.predicate} ${claim.object} (${no.evidence})`
       };
     }
-    if (holdsDirectly(relations, instance, claim.predicate, claim.object)) supported.push(instance);
+    if (directEdges.has(`${instance}\u0000${claim.predicate}\u0000${claim.object}`)) supported.push(instance);
     else silent.push(instance);
   }
 

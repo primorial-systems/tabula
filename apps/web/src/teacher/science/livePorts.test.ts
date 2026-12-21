@@ -37,6 +37,8 @@ const DECK: readonly DeckWord[] = [
   { word: 'sparrow', definition: 'a small brown bird common in towns', example: 'A sparrow hops on the ground.' },
   { word: 'crow', definition: 'a large black bird with a loud call', example: 'A crow sits in a tree.' },
   { word: 'penguin', definition: 'a flightless seabird of the southern hemisphere', example: 'A penguin swims in cold water.' },
+  { word: 'birds', definition: 'plural of bird', example: 'Birds build nests in spring.' },
+  { word: 'fly', definition: 'to move through the air with wings', example: 'Eagles fly high.' },
   { word: 'perch', definition: 'to rest on a branch or bar', example: 'Songbirds perch in trees.' },
   { word: 'length', definition: 'how long something is from end to end', example: 'The length is two meters.' },
   { word: 'mass', definition: 'the amount of matter in an object', example: 'The mass is five kilograms.' },
@@ -166,6 +168,23 @@ describe('Port 2 & Task 97: Popperian conjecture speech mode (conj.dim & conj.in
     expect(refuted.response).toContain('penguin');
     expect(teacher.conjecturesView().some((c) => c.id === refuted.conjecture.id && c.status === 'refuted')).toBe(true);
     expect(auditAnswer(refuted, teacher.soundnessStore()).kind).toBe('derived');
+  });
+
+  test('closed universal query ("Can all birds fly?") refutes via penguin even when class holds default edge and ConceptNet has plural subject noise', async () => {
+    const teacher = await makeTeacher();
+    // Simulate ConceptNet default `(bird, capable-of, fly)` plus plural surface noise `(birds, capable-of, fly)`.
+    teacher.chatAnswer('a bird can fly');
+    teacher.chatAnswer('birds can fly');
+    teacher.chatAnswer('a penguin is a bird');
+    teacher.chatAnswer('a penguin cannot fly');
+
+    const ans = teacher.chatAnswer('Can all birds fly?');
+    expect(ans.mode).toBe('conjecture');
+    if (ans.mode !== 'conjecture') throw new Error('expected conjecture mode');
+    expect(ans.conjecture.status).toBe('refuted');
+    expect(ans.response).toContain('I conjectured that every bird can fly. That is wrong');
+    expect(ans.response).toContain('penguin is a bird');
+    expect(auditAnswer(ans, teacher.soundnessStore()).kind).toBe('derived');
   });
 });
 

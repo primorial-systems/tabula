@@ -25,11 +25,12 @@ import type { RuleStore } from '../rules/types';
 import { rational, ratMul, type Rational } from '../rules/rat';
 import type { CompiledRule } from '../agent/support';
 import type { DeniedClaim } from '../chain';
-import type { Negation, Relation, RelationPredicate } from '../relations';
+import { predicateVerb, type Negation, type Relation, type RelationPredicate } from '../relations';
+import { checkCounter } from './checkCounter';
 import { checkMagnitudeOf } from './checkMagnitude';
 import { checkUnits, mul, num, pow, qty, type DimExpr } from './checkUnits';
 import { conjDim, type PowerTerm } from './conjDim';
-import { proposeInherited } from './conjInherit';
+import { negatedVerb, proposeInherited } from './conjInherit';
 import {
   conjecture,
   conjectureFromDimensional,
@@ -443,27 +444,73 @@ function splitQuantityList(raw: string): string[] {
     .filter((part) => part.length > 0);
 }
 
+interface ClassLexiconIndex {
+  isAChildCount: Map<string, number>;
+  allTerms: Set<string>;
+}
+
+const CLASS_LEXICON_CACHE = new WeakMap<readonly Relation[], ClassLexiconIndex>();
+
+function classLexiconOf(relations: readonly Relation[]): ClassLexiconIndex {
+  let index = CLASS_LEXICON_CACHE.get(relations);
+  if (index === undefined) {
+    const isAChildCount = new Map<string, number>();
+    const allTerms = new Set<string>();
+    for (const r of relations) {
+      allTerms.add(r.subject);
+      allTerms.add(r.object);
+      if (r.predicate === 'is-a') {
+        isAChildCount.set(r.object, (isAChildCount.get(r.object) ?? 0) + 1);
+      }
+    }
+    index = { isAChildCount, allTerms };
+    CLASS_LEXICON_CACHE.set(relations, index);
+  }
+  return index;
+}
+
+function singularCandidates(word: string): string[] {
+  const out: string[] = [];
+  if (word.endsWith('ies') && word.length > 4) {
+    out.push(`${word.slice(0, -3)}y`);
+  }
+  if (word.endsWith('ves') && word.length > 4) {
+    out.push(`${word.slice(0, -3)}f`, `${word.slice(0, -3)}fe`);
+  }
+  if (/(?:s|x|z|ch|sh|o)es$/.test(word) && word.length > 3) {
+    out.push(word.slice(0, -2));
+  }
+  if (word.endsWith('s') && !word.endsWith('ss') && !word.endsWith('us') && !word.endsWith('is') && word.length > 2) {
+    const s = word.slice(0, -1);
+    if (!out.includes(s)) out.push(s);
+  }
+  return out;
+}
+
 function singularizeClass(raw: string, relations: readonly Relation[]): string {
   const word = raw.trim().toLowerCase().replace(/^(?:a|an|the)\s+/, '');
-  const knownObjects = new Set<string>();
-  for (const r of relations) {
-    if (r.predicate === 'is-a') knownObjects.add(r.object);
-    knownObjects.add(r.subject);
+  const { isAChildCount, allTerms } = classLexiconOf(relations);
+  const candidates = singularCandidates(word);
+  const wordChildren = isAChildCount.get(word) ?? 0;
+
+  // Prefer a singular stem whenever it anchors more `is-a` instances than the
+  // raw plural token (protects against noisy ConceptNet plural subjects such
+  // as `(birds, capable-of, fly)` shadowing `(penguin, is-a, bird)`).
+  let bestCandidate: string | null = null;
+  let bestChildren = wordChildren;
+  for (const cand of candidates) {
+    const cCount = isAChildCount.get(cand) ?? 0;
+    if (cCount > bestChildren) {
+      bestCandidate = cand;
+      bestChildren = cCount;
+    }
   }
-  if (knownObjects.has(word)) return word;
-  if (word.endsWith('ies') && word.length > 4) {
-    const y = `${word.slice(0, -3)}y`;
-    if (knownObjects.has(y)) return y;
+  if (bestCandidate !== null) return bestCandidate;
+  if (wordChildren > 0) return word;
+  for (const cand of candidates) {
+    if (allTerms.has(cand)) return cand;
   }
-  if (word.endsWith('es') && word.length > 3) {
-    const es = word.slice(0, -2);
-    if (knownObjects.has(es)) return es;
-  }
-  if (word.endsWith('s') && !word.endsWith('ss') && word.length > 2) {
-    const s = word.slice(0, -1);
-    if (knownObjects.has(s)) return s;
-    return s;
-  }
+  if (!allTerms.has(word) && candidates.length > 0) return candidates[0];
   return word;
 }
 
@@ -601,22 +648,140 @@ export function evaluateSciencePrompt(
     const klass = singularizeClass(rawClass, context.relations);
     const wantedPredicate: RelationPredicate | null =
       closedCanEvery !== null ? 'capable-of' : closedDoesEveryHave !== null ? 'has-part' : null;
-    const wantedObject: string | null =
+    const rawObject =
       closedCanEvery !== null
         ? closedCanEvery[2].toLowerCase()
         : closedDoesEveryHave !== null
-          ? singularizeClass(closedDoesEveryHave[2], context.relations)
+          ? closedDoesEveryHave[2].trim().toLowerCase()
           : null;
+    const wantedObject: string | null =
+      closedCanEvery !== null
+        ? rawObject
+        : closedDoesEveryHave !== null && rawObject !== null
+          ? singularizeClass(rawObject, context.relations)
+          : null;
+    const acceptableObjects = new Set<string>();
+    if (wantedObject !== null) acceptableObjects.add(wantedObject);
+    if (rawObject !== null) acceptableObjects.add(rawObject);
 
     const allProposals = proposeInherited(context.relations, context.negations, klass, {
       denied: context.denied
     });
     const matching =
-      wantedPredicate !== null && wantedObject !== null
-        ? allProposals.filter((p) => p.predicate === wantedPredicate && p.object === wantedObject)
+      wantedPredicate !== null && acceptableObjects.size > 0
+        ? allProposals.filter((p) => p.predicate === wantedPredicate && acceptableObjects.has(p.object))
         : allProposals;
 
     if (matching.length === 0) {
+      // On a closed universal question ("Can all birds fly?", "Do all birds have wings?"),
+      // `conjInherit` deliberately omits properties already stored as a generic default
+      // on `klass` (e.g. `(bird, capable-of, fly)` in ConceptNet) or properties with <3
+      // direct instance edges. Run `check.counter` directly so a recorded counterexample
+      // (such as `penguin cannot fly`) immediately refutes the universal!
+      if (wantedPredicate !== null && wantedObject !== null) {
+        for (const objCandidate of acceptableObjects) {
+          const directClassDenial =
+            context.negations.find(
+              (n) => n.subject === klass && n.predicate === wantedPredicate && n.object === objCandidate
+            ) ?? null;
+          const verdict = checkCounter(
+            context.relations,
+            context.negations,
+            { klass, predicate: wantedPredicate, object: objCandidate },
+            context.denied
+          );
+          const classHoldsDirectly = context.relations.some(
+            (r) => r.subject === klass && r.predicate === wantedPredicate && r.object === objCandidate
+          );
+
+          if (directClassDenial !== null || verdict.verdict === 'refuted') {
+            const citedWitnesses = verdict.supported.slice(0, 6);
+            const basis =
+              citedWitnesses.length > 0 ? citedWitnesses : classHoldsDirectly ? [klass] : [];
+            const verb = predicateVerb(wantedPredicate, objCandidate);
+            const seed = conjecture({
+              id: `conj.inherit:${klass}:${wantedPredicate}:${objCandidate}`,
+              claim: `every ${klass} ${verb} ${objCandidate}`,
+              generator: 'conj.inherit',
+              from: basis,
+              falsifier: `I find a ${klass} that ${negatedVerb(wantedPredicate, objCandidate)} ${objCandidate}`,
+              scope: {
+                within: `about every ${klass}`,
+                outside: null
+              }
+            });
+            const detail =
+              verdict.verdict === 'refuted'
+                ? verdict.detail
+                : `${klass} does not: ${wantedPredicate} ${objCandidate} (${directClassDenial!.evidence})`;
+            const refutedClaim = recordAttempt(seed, {
+              operator: 'check.counter',
+              verdict: 'refuted',
+              detail
+            });
+
+            const provenanceEdges: Array<{ subject: string; predicate: RelationPredicate; object: string }> = [];
+            if (classHoldsDirectly) {
+              provenanceEdges.push({ subject: klass, predicate: wantedPredicate, object: objCandidate });
+            }
+            for (const w of citedWitnesses) {
+              provenanceEdges.push({ subject: w, predicate: 'is-a', object: klass });
+              provenanceEdges.push({ subject: w, predicate: wantedPredicate, object: objCandidate });
+            }
+            if (verdict.verdict === 'refuted') {
+              const counter = verdict.counterexample;
+              provenanceEdges.push({ subject: counter.instance, predicate: 'is-a', object: klass });
+              provenanceEdges.push({ subject: counter.instance, predicate: wantedPredicate, object: objCandidate });
+            } else if (directClassDenial !== null) {
+              provenanceEdges.push({ subject: klass, predicate: wantedPredicate, object: objCandidate });
+            }
+
+            return {
+              kind: 'conjecture',
+              response: sayConjecture(refutedClaim),
+              conjecture: refutedClaim,
+              edges: provenanceEdges,
+              operatorId: 'conj.inherit'
+            };
+          }
+
+          if (classHoldsDirectly && verdict.verdict === 'survived' && verdict.supported.length >= 3) {
+            const citedWitnesses = verdict.supported.slice(0, 6);
+            const verb = predicateVerb(wantedPredicate, objCandidate);
+            const seed = conjecture({
+              id: `conj.inherit:${klass}:${wantedPredicate}:${objCandidate}`,
+              claim: `every ${klass} ${verb} ${objCandidate}`,
+              generator: 'conj.inherit',
+              from: citedWitnesses,
+              falsifier: `I find a ${klass} that ${negatedVerb(wantedPredicate, objCandidate)} ${objCandidate}`,
+              scope: {
+                within: `about every ${klass}, not only the ${verdict.supported.length} I have seen`,
+                outside: null
+              }
+            });
+            const supportedClaim = recordAttempt(seed, {
+              operator: 'check.counter',
+              verdict: 'survived',
+              detail: verdict.detail
+            });
+            const provenanceEdges: Array<{ subject: string; predicate: RelationPredicate; object: string }> = [
+              { subject: klass, predicate: wantedPredicate, object: objCandidate }
+            ];
+            for (const w of citedWitnesses) {
+              provenanceEdges.push({ subject: w, predicate: 'is-a', object: klass });
+              provenanceEdges.push({ subject: w, predicate: wantedPredicate, object: objCandidate });
+            }
+            return {
+              kind: 'conjecture',
+              response: sayConjecture(supportedClaim),
+              conjecture: supportedClaim,
+              edges: provenanceEdges,
+              operatorId: 'conj.inherit'
+            };
+          }
+        }
+      }
+
       return {
         kind: 'ask',
         response: `I do not have enough direct examples of ${klass} yet to form a testable universal conjecture. Could you teach me more instances?`
