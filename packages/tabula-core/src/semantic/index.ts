@@ -107,8 +107,34 @@ export type {
   SMFSnapshot,
   PrimeActivitySample,
   PrimeActivityOptions,
-  SedenionMemoryFieldOptions
+  SedenionMemoryFieldOptions,
+  SMFFunctionalObservables,
+  SedenionTunnelGateInput,
+  SedenionTunnelReport
 } from './SedenionMemoryField';
+
+// Phase 11B & 11C: 8D Octonion composition, Montague p<q stratification, & 16D Sedenion zero-divisor algebra
+export {
+  octonionIdentity,
+  octonionConjugate,
+  octonionNorm,
+  octonionNormalize,
+  octonionMultiply,
+  octonionInverse,
+  octonionCommutatorNorm,
+  octonionAssociatorNorm,
+  tokenToUnitOctonion,
+  primeToUnitOctonion,
+  isMontagueStratified,
+  montagueApplyOctonion,
+  composeOctonionPhrase,
+  octonionBornSimilarity,
+  hilbertPolyaPrimeWeight,
+  sedenionConjugate,
+  sedenionMultiply,
+  SEDENION_ZERO_DIVISOR_BANK
+} from './OctonionComposition';
+export type { Octonion, Sedenion } from './OctonionComposition';
 
 // Signed random projection (the SMF imprint's JL sketch)
 export { SignedRandomProjection, mulberry32 } from './SketchProjection';
@@ -129,6 +155,7 @@ export type { SlowContextFieldOptions } from './SlowContextField';
 export {
   PrimorialRingSSM,
   PrimorialVectorRingSSM,
+  PrimorialContextPrimer,
   primorialHorizon,
   encodeTopicVector,
   DEFAULT_PRIMORIAL_PERIODS
@@ -137,11 +164,12 @@ export type {
   PrimorialRingSnapshot,
   PrimorialVectorRingOptions,
   PrimorialVectorRingSnapshot,
+  PrimorialContextPrimerOptions,
   LagProbeResult
 } from './PrimorialRingSSM';
 
 // Relational VSA/HRR binding (role–filler traces for graded inference)
-export { RelationalHologram, fnv1a } from './RelationalHologram';
+export { RelationalHologram, fnv1a, plaquettePhaseWinding2D } from './RelationalHologram';
 export type { RelationalHologramOptions, RoleFillerPair, HologramCandidate } from './RelationalHologram';
 
 // Holographic memory
@@ -239,3 +267,37 @@ export {
   MAX_GRID_SIZE,
   MAX_PRIME_COUNT
 } from './errors';
+
+// Phase 13A–13C: OnlineLyapunov, Kuramoto Infodynamics, Graph Dark-Zone Potts / ACT Competition,
+// Kerr-Beckmann Convex Router & v2 Eq. (24) Resonant Instruction Governor
+export {
+  besselI0,
+  besselI1,
+  logBesselI0,
+  vonMisesMeanResultant,
+  estimateVonMisesKappa,
+  kuramotoEntropyDeltaNats,
+  OnlineLyapunov,
+  type LyapunovRegime
+} from './OnlineLyapunov';
+export {
+  darkZonePottsPotential,
+  darkZonePottsForce,
+  legendreSymbol,
+  legendreQ3ChiralSign,
+  resolveAmbiguityWithGraphDynamics,
+  type AmbiguousCandidate,
+  type GraphCompetitionEdge,
+  type GraphCompetitionOptions,
+  type GraphCompetitionResult
+} from './GraphResonanceCompetition';
+export {
+  kerrBeckmannSimplexSolve,
+  type KerrBeckmannOptions
+} from './ShardedMemoryBank';
+export {
+  selectResonantInstruction,
+  coherenceSurplusAgencyBudget,
+  type ResonantInstructionDescriptor,
+  type ResonantSelectionResult
+} from './ResonantAgencyGovernor';

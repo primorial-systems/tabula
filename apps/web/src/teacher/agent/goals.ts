@@ -11,7 +11,7 @@ import type { TeacherAgent } from '../TeacherAgent';
 import { chooseGoal, discoverGoals, executeGoalStep, goalId, type LearningGoal, type GoalType } from '../plan';
 import { unansweredSelfQuestions, type ElaborationOptions } from '../elaboration';
 import type { Relation } from '../relations';
-import { behaviorTemperature, computeDrives } from '../drives';
+import { behaviorTemperature, computeDrives, darkTrapBehaviorTemperature } from '../drives';
 import { sleep, type AutoLoopOptions, type AutoLoopHandle } from './support';
 
 /** What one pursued goal step did (TASKS.md #18) — the classroom loop's
@@ -150,7 +150,11 @@ export function GoalsMixin<TBase extends Constructor<TeacherAgentCore & CrossFac
      *  override when one is pinned. */
     goalTemperature(): number {
       const measured = this.driveSignalsStatic();
-      return behaviorTemperature(computeDrives(this.driveOverride === null ? measured : { ...measured, ...this.driveOverride }));
+      const drives = computeDrives(this.driveOverride === null ? measured : { ...measured, ...this.driveOverride });
+      const law = (this as unknown as { temperatureLawView?: () => 'linear' | 'dark-trap' }).temperatureLawView?.() ?? 'dark-trap';
+      return law === 'dark-trap'
+        ? darkTrapBehaviorTemperature(drives)
+        : behaviorTemperature(drives);
     }
 
     /**

@@ -32,6 +32,7 @@
  */
 
 import { rational, ratAdd, ratDiv, ratMul, ratSub, rationalFromDecimal, ratToNumber, sayRational, type Rational } from '../rules/rat';
+import { evaluateEmpiricalLawFirewall } from '../mdl';
 
 /** One measured pair. Labels are the caller's; the arithmetic is exact. */
 export interface LawRow {
@@ -55,6 +56,14 @@ export interface LawOptions {
   tolerance?: Rational;
   /** How far the exponent search runs. Small on purpose. */
   maxPower?: number;
+  /**
+   * Phase 13B: Popperian Look-Elsewhere (`p_LEE <= leeAlpha`) + `+32-bit`
+   * IEEE-754 float parameter MDL firewall on noisy tolerance fits (default `true`;
+   * set `false` only to measure the unpenalized curve-fitting null control).
+   */
+  popperianFirewall?: boolean;
+  /** Family-wise Look-Elsewhere significance threshold `alpha` (default `0.01`). */
+  leeAlpha?: number;
 }
 
 export type LawProposal =
@@ -167,16 +176,64 @@ export function conjLaw(rows: readonly LawRow[], names: LawNames, options: LawOp
   if (rows.length < 3) return { form: 'none', reason: 'three rows is the fewest that can rule anything out' };
   const tolerance = options.tolerance;
   const recorded = tolerance === undefined || isZero(tolerance) ? null : tolerance;
+  const useFirewall = recorded !== null && (options.popperianFirewall ?? true);
+  const leeAlpha = options.leeAlpha ?? 0.01;
+  const limitForCount = options.maxPower ?? 4;
+  // Total candidate laws searched across constant + linear + power lattice (`N_trials`):
+  let totalSearchTrials = 2;
+  for (let q = 1; q <= 3; q += 1) {
+    for (let p = -limitForCount; p <= limitForCount; p += 1) {
+      if (p !== 0 && !(q === 1 && p === 1) && gcd(Math.abs(p), q) === 1) totalSearchTrials += 1;
+    }
+  }
+  const logRangeY = (() => {
+    let yMin = Infinity;
+    let yMax = 0;
+    let xMin = Infinity;
+    let xMax = 0;
+    for (const r of rows) {
+      const ay = Math.abs(ratToNumber(r.y));
+      if (ay > 0 && ay < yMin) yMin = ay;
+      if (ay > yMax) yMax = ay;
+      const ax = Math.abs(ratToNumber(r.x));
+      if (ax > 0 && ax < xMin) xMin = ax;
+      if (ax > xMax) xMax = ax;
+    }
+    const ySpan = yMin < Infinity && yMax > yMin ? Math.log(yMax / yMin) : 0;
+    const xSpan = xMin < Infinity && xMax > xMin ? Math.log(xMax / xMin) : 0;
+    return Math.max(1.0, ySpan, 0.5 * xSpan);
+  })();
+  const passesNoisyFirewall = (df: number, predictY: (xVal: number) => number): boolean => {
+    if (!useFirewall) return true;
+    let maxRelErr = 0;
+    for (const r of rows) {
+      const yTrue = ratToNumber(r.y);
+      const yHat = predictY(ratToNumber(r.x));
+      const rel = Math.abs(yTrue) > 1e-15 ? Math.abs(yTrue - yHat) / Math.abs(yTrue) : Math.abs(yTrue - yHat);
+      if (rel > maxRelErr) maxRelErr = rel;
+    }
+    return evaluateEmpiricalLawFirewall({
+      rowCount: rows.length,
+      numFloatParams: df,
+      numTrials: totalSearchTrials,
+      logRangeY,
+      maxRelativeError: maxRelErr,
+      maxAllowedLeePValue: leeAlpha
+    }).passesFirewall;
+  };
 
   // ── constant ──────────────────────────────────────────────────────────
   const [first, ...rest] = rows;
   if (rest.every((row) => close(row.y, first.y, tolerance))) {
-    return {
-      form: 'constant',
-      value: first.y,
-      text: `${names.y} does not change with ${names.x}`,
-      tolerance: recorded
-    };
+    const cVal = ratToNumber(first.y);
+    if (passesNoisyFirewall(1, () => cVal)) {
+      return {
+        form: 'constant',
+        value: first.y,
+        text: `${names.y} does not change with ${names.x}`,
+        tolerance: recorded
+      };
+    }
   }
 
   // ── linear: y = k·x + c, fixed by the first two rows that differ in x ──
@@ -187,10 +244,15 @@ export function conjLaw(rows: readonly LawRow[], names: LawNames, options: LawOp
       const intercept = ratSub(first.y, ratMul(slope, first.x));
       const holds = rows.every((row) => close(row.y, ratAdd(ratMul(slope, row.x), intercept), tolerance));
       if (holds && !isZero(slope)) {
-        const text = isZero(intercept)
-          ? `${names.y} is proportional to ${names.x}`
-          : `${names.y} is ${sayRational(slope)} times ${names.x} plus ${sayRational(intercept)}`;
-        return { form: 'linear', k: slope, c: intercept, text, tolerance: recorded };
+        const slopeNum = ratToNumber(slope);
+        const intNum = ratToNumber(intercept);
+        const df = isZero(intercept) ? 1 : 2;
+        if (passesNoisyFirewall(df, (xVal) => slopeNum * xVal + intNum)) {
+          const text = isZero(intercept)
+            ? `${names.y} is proportional to ${names.x}`
+            : `${names.y} is ${sayRational(slope)} times ${names.x} plus ${sayRational(intercept)}`;
+          return { form: 'linear', k: slope, c: intercept, text, tolerance: recorded };
+        }
       }
     }
   }
@@ -228,13 +290,18 @@ export function conjLaw(rows: readonly LawRow[], names: LawNames, options: LawOp
         }
       }
       if (fits && constant !== null) {
-        const left = withPower(names.y, q);
-        const right = withPower(names.x, p > 0 ? p : -p);
-        const text =
-          p > 0
-            ? `${left} is proportional to ${right}`
-            : `${left} is inversely proportional to ${right}`;
-        return { form: 'power', p, q, k: constant.exact ?? approxRational(constant.value), text, tolerance: recorded };
+        const kVal = constant.value;
+        if (
+          passesNoisyFirewall(1, (xVal) => Math.pow(Math.max(0, kVal * Math.pow(xVal, p)), 1 / q))
+        ) {
+          const left = withPower(names.y, q);
+          const right = withPower(names.x, p > 0 ? p : -p);
+          const text =
+            p > 0
+              ? `${left} is proportional to ${right}`
+              : `${left} is inversely proportional to ${right}`;
+          return { form: 'power', p, q, k: constant.exact ?? approxRational(constant.value), text, tolerance: recorded };
+        }
       }
     }
   }

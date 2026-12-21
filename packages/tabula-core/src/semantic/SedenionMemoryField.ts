@@ -59,6 +59,7 @@ import {
   toDistribution
 } from './numeric';
 import { SignedRandomProjection } from './SketchProjection';
+import { SEDENION_ZERO_DIVISOR_BANK, sedenionMultiply } from './OctonionComposition';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // CONSTANTS & TYPES
@@ -74,9 +75,85 @@ const AXIS_INDICES = Object.keys(SMF_AXES)
   .map(key => Number(key) as SMFAxisIndex)
   .sort((a, b) => a - b);
 
-const AXIS_NAME_TO_INDEX: ReadonlyMap<string, SMFAxisIndex> = new Map(
-  AXIS_INDICES.map(index => [SMF_AXES[index].name, index])
-);
+const AXIS_NAME_TO_INDEX: ReadonlyMap<string, SMFAxisIndex> = (() => {
+  const map = new Map<string, SMFAxisIndex>();
+  for (const index of AXIS_INDICES) {
+    map.set(SMF_AXES[index].name, index);
+  }
+  // Backward-compatible v1 axis aliases for legacy callers/snapshots:
+  const legacyAliases: ReadonlyArray<readonly [string, SMFAxisIndex]> = [
+    ['visual_salience', 0],
+    ['auditory_prominence', 1],
+    ['spatial_orientation', 2],
+    ['motion_change', 3],
+    ['logical_complexity', 4],
+    ['emotional_valence', 5],
+    ['certainty', 6],
+    ['relevance', 7],
+    ['immediacy', 8],
+    ['duration', 9],
+    ['periodicity', 10],
+    ['causal_weight', 11],
+    ['self_reference', 12],
+    ['abstraction_level', 13],
+    ['coherence', 14],
+    ['network_consensus', 15]
+  ];
+  for (const [alias, idx] of legacyAliases) {
+    if (!map.has(alias)) map.set(alias, idx);
+  }
+  return map;
+})();
+
+/**
+ * Phase 11A (`sentient_observer_v2.pdf` §5.1–5.3, Table 1, Eqs. 8–14):
+ * Explicit runtime observables driving the 16-D functional SMF update map `Gamma`.
+ * Any axis omitted (and never previously populated) remains frozen at `0` and
+ * excluded from active-axis normalization.
+ */
+export interface SMFFunctionalObservables {
+  integration?: number;
+  self_model_salience?: number;
+  contrast_register?: number;
+  constituency_depth?: number;
+  plasticity?: number;
+  homeostatic_drive?: number;
+  consonance?: number;
+  predictive_traction?: number;
+  horizon_scope?: number;
+  generativity?: number;
+  calibration?: number;
+  affiliative_valence?: number;
+  efficacy?: number;
+  temporal_indexing?: number;
+  spatial_indexing?: number;
+  broadcast_salience?: number;
+}
+
+export interface SedenionTunnelGateInput {
+  /** Online maximal Lyapunov exponent estimate (stall / lockup when `<= stallLyapunovCeiling`). */
+  lyapunovExponent: number;
+  /** Unresolved semantic / drive entropy (must be `>= minUnresolvedEntropy` to tunnel). */
+  unresolvedEntropy: number;
+  /** Boundary / SafetyMonitor gate (`true` required). */
+  safetyAllowed: boolean;
+  /** Current discrete step/tick counter (for cooldown enforcement). */
+  step: number;
+  /** Maximum Lyapunov exponent qualifying as attractor lockup (default `0.005`). */
+  stallLyapunovCeiling?: number;
+  /** Minimum unresolved entropy required to invoke zero-divisor escape (default `0.55`). */
+  minUnresolvedEntropy?: number;
+  /** Minimum cooldown steps between zero-divisor tunnel events (default `12`). */
+  cooldownSteps?: number;
+  /** Bounded tunnel step magnitude `alpha` in `(0, 1]` (default `0.65`). */
+  magnitude?: number;
+}
+
+export interface SedenionTunnelReport {
+  tunneled: boolean;
+  zeroDivisorNorm: number;
+  pairAxes: [number, number, number, number] | null;
+}
 
 /** An axis may be referenced by canonical name or by numeric index. */
 export type SMFAxisRef = SMFAxisIndex | number | string;
@@ -173,6 +250,9 @@ export class SedenionMemoryField {
    * built on first imprint and is deterministic (same params → same matrix).
    */
   private _projection: SignedRandomProjection | null = null;
+  private readonly activeFunctionalAxes = new Uint8Array(SMF_DIMENSION);
+  private lastTunnelStep = -1_000_000;
+  private tunnelCursor = 0;
   private readonly projectionParams: {
     primeCount: number;
     seed: number;
@@ -544,6 +624,147 @@ export class SedenionMemoryField {
     }
 
     return alpha;
+  }
+
+  /**
+   * Phase 11A (`sentient_observer_v2.pdf` §5.3 Eq. 8):
+   * Update the 16 functional SMF axes directly from measured runtime
+   * observables `Gamma_k`. Axes that have never received an observable remain
+   * strictly frozen at `0` and excluded from active normalization (§5.1).
+   */
+  updateFromFunctionalObservables(
+    observables: SMFFunctionalObservables,
+    options: { learningRate?: number; normalizeActive?: boolean } = {}
+  ): number {
+    const eta = clampRange(options.learningRate ?? 0.35, 0, 1);
+    const normalizeActive = options.normalizeActive ?? true;
+    const limit = Math.min(this.width, SMF_DIMENSION);
+
+    // First functional update clears any unactivated default scalar-identity seed
+    // so unspecified slots genuinely remain frozen at 0 per v2 §5.1.
+    let hadAnyActive = false;
+    for (let i = 0; i < limit; i += 1) {
+      if (this.activeFunctionalAxes[i] === 1) {
+        hadAnyActive = true;
+        break;
+      }
+    }
+    if (!hadAnyActive) {
+      for (let i = 0; i < limit; i += 1) this.s[i] = 0;
+    }
+
+    let updatedCount = 0;
+    for (let i = 0; i < limit; i += 1) {
+      const name = SMF_AXES[i as SMFAxisIndex].name as keyof SMFFunctionalObservables;
+      const val = observables[name];
+      if (val !== undefined && Number.isFinite(val)) {
+        const wasActive = this.activeFunctionalAxes[i] === 1;
+        this.activeFunctionalAxes[i] = 1;
+        this.s[i] = wasActive ? (1 - eta) * this.s[i] + eta * val : val;
+        updatedCount += 1;
+      } else if (this.activeFunctionalAxes[i] === 0) {
+        this.s[i] = 0;
+      }
+    }
+
+    if (normalizeActive) {
+      let normSq = 0;
+      for (let i = 0; i < limit; i += 1) {
+        if (this.activeFunctionalAxes[i] === 1) {
+          normSq += this.s[i] * this.s[i];
+        } else {
+          this.s[i] = 0;
+        }
+      }
+      const norm = Math.sqrt(normSq);
+      if (norm > 1e-12) {
+        for (let i = 0; i < limit; i += 1) {
+          if (this.activeFunctionalAxes[i] === 1) this.s[i] /= norm;
+        }
+      }
+    }
+    return updatedCount;
+  }
+
+  /**
+   * `sentient_observer_v2.pdf` §5.2 Eq. (7): L1-normalized active-axis entropy
+   * `S_SMF(s) = -sum_{k in active} pi_k * ln(pi_k + eps)` where `pi_k = |s_k| / sum |s_j|`.
+   */
+  activeAxisEntropyNats(): number {
+    const limit = Math.min(this.width, SMF_DIMENSION);
+    let sumAbs = 0;
+    for (let i = 0; i < limit; i += 1) {
+      if (this.activeFunctionalAxes[i] === 1 || Math.abs(this.s[i]) > 0) {
+        sumAbs += Math.abs(this.s[i]);
+      }
+    }
+    if (sumAbs <= 1e-15) return 0;
+    let h = 0;
+    for (let i = 0; i < limit; i += 1) {
+      const a = Math.abs(this.s[i]);
+      if (a <= 0) continue;
+      const pi = a / sumAbs;
+      h -= pi * Math.log(pi + 1e-15);
+    }
+    return Math.max(0, h);
+  }
+
+  /**
+   * Phase 11C (`sentient_observer_v2.pdf` §5.5): Gated 16D Sedenion Zero-Divisor
+   * Tunneling (`SED`). Invoked ONLY when deadlock/lockup, high unresolved
+   * entropy, boundary safety, and cooldown preconditions are all met.
+   */
+  tunnelOnDeadlock(input: SedenionTunnelGateInput): SedenionTunnelReport {
+    const stallCeiling = input.stallLyapunovCeiling ?? 0.005;
+    const minEntropy = input.minUnresolvedEntropy ?? 0.55;
+    const cooldown = Math.max(1, Math.floor(input.cooldownSteps ?? 12));
+    const alpha = clampRange(input.magnitude ?? 0.65, 0.05, 1.0);
+
+    if (
+      this.width < SMF_DIMENSION ||
+      !input.safetyAllowed ||
+      !Number.isFinite(input.lyapunovExponent) ||
+      !Number.isFinite(input.unresolvedEntropy) ||
+      input.lyapunovExponent > stallCeiling ||
+      input.unresolvedEntropy < minEntropy ||
+      input.step - this.lastTunnelStep < cooldown ||
+      SEDENION_ZERO_DIVISOR_BANK.length === 0
+    ) {
+      return { tunneled: false, zeroDivisorNorm: 0, pairAxes: null };
+    }
+
+    const pair = SEDENION_ZERO_DIVISOR_BANK[this.tunnelCursor % SEDENION_ZERO_DIVISOR_BANK.length];
+    this.tunnelCursor += 1;
+    this.lastTunnelStep = input.step;
+
+    // Verify exact zero-divisor annihilation `||u * v||_2 === 0` at jump time:
+    const annihilated = sedenionMultiply(pair.u, pair.v);
+    let zdNormSq = 0;
+    for (let i = 0; i < 16; i += 1) zdNormSq += annihilated[i] * annihilated[i];
+
+    // Re-route current 16D orientation slice through `pair.v` + orthogonal `pair.u` nullspace kick:
+    const current16 = this.s.subarray(0, 16);
+    const product = sedenionMultiply(pair.u, current16);
+    let prodNormSq = 0;
+    for (let i = 0; i < 16; i += 1) prodNormSq += product[i] * product[i];
+    const escapeDir = prodNormSq > 1e-12 ? product : pair.v;
+
+    let nextNormSq = 0;
+    for (let i = 0; i < 16; i += 1) {
+      this.s[i] = (1 - alpha) * this.s[i] + alpha * escapeDir[i];
+      if (Math.abs(this.s[i]) > 1e-12) this.activeFunctionalAxes[i] = 1;
+      nextNormSq += this.s[i] * this.s[i];
+    }
+    if (nextNormSq > 1e-12) {
+      const inv = 1 / Math.sqrt(nextNormSq);
+      for (let i = 0; i < 16; i += 1) this.s[i] *= inv;
+    }
+
+    return {
+      tunneled: true,
+      zeroDivisorNorm: Math.sqrt(zdNormSq),
+      pairAxes: pair.axes
+    };
   }
 
   // ─────────────────────────────────────────────────────────────────────────

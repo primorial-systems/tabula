@@ -46,7 +46,7 @@ export interface SemanticAssignment {
 }
 
 export interface SemanticAssignmentOptions {
-  categoryStrategy?: 'hash' | 'fusion';
+  categoryStrategy?: 'hash' | 'fusion' | 'smooth-ic';
 }
 
 /** At most half the basis is spent on categories; the rest stays free for
@@ -224,6 +224,60 @@ export function assignFusionCategoryPrimes(
   return categoryPrimes;
 }
 
+/**
+ * Phase 12C: Smooth Information-Content (`IC(v) = -ln((|desc(v)| + 1) / (|V| + 1))`)
+ * category-prime allocator & IC map. Replaces the abrupt `MAX_CATEGORY_CHILDREN = 48`
+ * step-function cliff with continuous mutual-information ranking `p(v) * IC(v)`,
+ * naturally suppressing near-universal stopwords (`|desc| -> |V|`) while retaining
+ * mid-high hypernyms (`animal`, `plant`, `vehicle`, `device` with 50..300 descendants).
+ */
+export function hypernymInformationContent(
+  parents: ReadonlyMap<string, string>
+): ReadonlyMap<string, number> {
+  const reach = descendantCounts(parents);
+  const allNodes = new Set<string>(parents.keys());
+  for (const p of parents.values()) allNodes.add(p);
+  const totalV = Math.max(1, allNodes.size);
+  const ic = new Map<string, number>();
+  for (const node of allNodes) {
+    const desc = reach.get(node) ?? 0;
+    ic.set(node, -Math.log((desc + 1) / (totalV + 1)));
+  }
+  return ic;
+}
+
+export function assignSmoothIcCategoryPrimes(
+  parents: ReadonlyMap<string, string>,
+  primeSpace: readonly number[]
+): Map<string, number> {
+  const reach = descendantCounts(parents);
+  const icMap = hypernymInformationContent(parents);
+  const allNodes = new Set<string>(parents.keys());
+  for (const p of parents.values()) allNodes.add(p);
+  const totalV = Math.max(1, allNodes.size);
+
+  // Rank every hypernym smoothly by expected information capacity `(desc / |V|) * IC(v)`
+  // without the hard 48-child step cutoff (excluding only degenerate root stopwords covering > 80% of |V|).
+  const ranked = [...reach.entries()]
+    .filter(([, desc]) => desc >= 1 && desc <= Math.floor(0.8 * totalV))
+    .map(([hypernym, desc]) => ({
+      hypernym,
+      score: (desc / totalV) * (icMap.get(hypernym) ?? 0)
+    }))
+    .sort((a, b) => b.score - a.score || (a.hypernym < b.hypernym ? -1 : 1));
+
+  const budget = categoryBudget(primeSpace);
+  const used = new Set<number>();
+  const categoryPrimes = new Map<string, number>();
+  for (const { hypernym } of ranked.slice(0, budget)) {
+    let index = fnv1a(hypernym) % primeSpace.length;
+    while (used.has(index)) index = (index + 1) % primeSpace.length;
+    used.add(index);
+    categoryPrimes.set(hypernym, primeSpace[index]);
+  }
+  return categoryPrimes;
+}
+
 /** Salted hash differentiators, skipping primes already in the signature. */
 function fillDifferentiators(
   word: string,
@@ -262,9 +316,12 @@ export function semanticAssignment(
   options: SemanticAssignmentOptions = {}
 ): SemanticAssignment {
   const parents = parentMap(deck);
+  const icMap = options.categoryStrategy === 'smooth-ic' ? hypernymInformationContent(parents) : null;
   const categoryPrimes = options.categoryStrategy === 'fusion'
     ? assignFusionCategoryPrimes(parents, primeSpace)
-    : assignCategoryPrimes(parents, primeSpace);
+    : options.categoryStrategy === 'smooth-ic'
+      ? assignSmoothIcCategoryPrimes(parents, primeSpace)
+      : assignCategoryPrimes(parents, primeSpace);
 
   // Null-prototype record: a deck word named 'constructor' (or any other
   // Object.prototype key) must read as ITS OWN signature — or as undefined —
@@ -279,13 +336,19 @@ export function semanticAssignment(
     if (vocabulary[word] !== undefined) continue;
 
     const inherited: number[] = [];
-    for (const ancestor of ancestorsOf(word, parents)) {
+    const chain = ancestorsOf(word, parents);
+    const orderedAncestors =
+      icMap !== null
+        ? [...chain].sort((a, b) => (icMap.get(b) ?? 0) - (icMap.get(a) ?? 0))
+        : chain;
+    for (const ancestor of orderedAncestors) {
       const prime = categoryPrimes.get(ancestor);
       if (prime !== undefined && !inherited.includes(prime)) inherited.push(prime);
-      // At most half the signature is inherited — the v2 extractor produces
-      // deep chains, and a word whose signature is mostly shared ancestry
-      // becomes indistinguishable from its siblings in recall.
-      if (inherited.length >= SIGNATURE_LENGTH - 2) break;
+      // In smooth-ic mode allow up to SIGNATURE_LENGTH - 1 inherited category primes
+      // (preserving >= 1 differentiator slot + collision sieve fallback) so multi-level
+      // broad+specific hypernyms both survive!
+      const cap = icMap !== null ? SIGNATURE_LENGTH - 1 : SIGNATURE_LENGTH - 2;
+      if (inherited.length >= cap) break;
     }
 
     let signature: number[] | null = null;

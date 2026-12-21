@@ -632,35 +632,17 @@ export class ShardedMemoryBank implements MemoryBank {
    *  (ties break toward the higher-trace-count shard — its candidates
    *  dominate the single-bank answer). */
   private routeFor(query: RecallQuery): number {
-    const smf = query.smf;
-    if (smf !== undefined) {
-      const cue = smf.toArray();
-      const prototypes = this.prototypes();
-      let best = 0;
-      let bestCosine = -Infinity;
-      for (let i = 0; i < prototypes.length; i += 1) {
-        const cosine = cosineOf(cue, Array.from(prototypes[i]));
-        if (cosine > bestCosine) {
-          bestCosine = cosine;
-          best = i;
-        }
-      }
-      return best;
-    }
-    const primes = query.primes ?? [];
-    if (primes.length === 0) return -1; // empty cue: scan every shard
-    const primeSet = new Set(primes);
-    const vocabularies = this.vocabularies();
+    const scores = this.routeScores(query);
+    if (scores.length === 0) return -1;
     let best = 0;
-    let bestOverlap = -1;
-    for (let i = 0; i < vocabularies.length; i += 1) {
-      let overlap = 0;
-      for (const prime of primeSet) if (vocabularies[i].has(prime)) overlap += 1;
+    let bestScore = -Infinity;
+    for (let i = 0; i < scores.length; i += 1) {
+      const s = scores[i];
       if (
-        overlap > bestOverlap ||
-        (overlap === bestOverlap && this.shards[i].size > this.shards[best].size)
+        s > bestScore + 1e-12 ||
+        (Math.abs(s - bestScore) <= 1e-12 && this.shards[i].size > this.shards[best].size)
       ) {
-        bestOverlap = overlap;
+        bestScore = s;
         best = i;
       }
     }
@@ -711,34 +693,14 @@ export class ShardedMemoryBank implements MemoryBank {
    *  nearly tied. Returns -1 when there is only one shard. */
   private runnerUpFor(query: RecallQuery, best: number): number {
     if (this.shards.length <= 1) return -1;
-    const smf = query.smf;
-    if (smf !== undefined) {
-      const cue = smf.toArray();
-      const prototypes = this.prototypes();
-      let runner = -1;
-      let runnerCosine = -Infinity;
-      for (let i = 0; i < prototypes.length; i += 1) {
-        if (i === best) continue;
-        const cosine = cosineOf(cue, Array.from(prototypes[i]));
-        if (cosine > runnerCosine) {
-          runnerCosine = cosine;
-          runner = i;
-        }
-      }
-      return runner;
-    }
-    const primes = query.primes ?? [];
-    if (primes.length === 0) return -1;
-    const primeSet = new Set(primes);
-    const vocabularies = this.vocabularies();
+    const scores = this.routeScores(query);
+    if (scores.length <= 1) return -1;
     let runner = -1;
-    let runnerOverlap = -1;
-    for (let i = 0; i < vocabularies.length; i += 1) {
+    let runnerScore = -Infinity;
+    for (let i = 0; i < scores.length; i += 1) {
       if (i === best) continue;
-      let overlap = 0;
-      for (const prime of primeSet) if (vocabularies[i].has(prime)) overlap += 1;
-      if (overlap > runnerOverlap) {
-        runnerOverlap = overlap;
+      if (scores[i] > runnerScore) {
+        runnerScore = scores[i];
         runner = i;
       }
     }
@@ -746,27 +708,37 @@ export class ShardedMemoryBank implements MemoryBank {
   }
 
   /**
-   * INSTRUMENTATION (§2 / improvements.md A.6): the router's per-shard
-   * scores for a cue, in shard order — the flat distribution `routeFor` /
-   * `runnerUpFor` rank. SMF prototype cosine per shard when the query
-   * carries a sketch; prime-vocabulary overlap counts otherwise. Empty ([])
-   * when the cue is unroutable (no sketch and no primes). Pure — routing is
-   * unchanged; this only reads the scores the decision was made from.
+   * INSTRUMENTATION & PHASE 13B ROUTING: per-shard routing utility distribution
+   * combining single-trace prime co-occurrence (`bestTracePrimeOverlap`, curing
+   * multi-shard 256-prime set saturation!) with SMF prototype cosine when present.
    */
   routeScores(query: RecallQuery): number[] {
     const smf = query.smf;
-    if (smf !== undefined) {
-      const cue = smf.toArray();
-      return this.prototypes().map((prototype) => cosineOf(cue, Array.from(prototype)));
-    }
     const primes = query.primes ?? [];
-    if (primes.length === 0) return [];
-    const primeSet = new Set(primes);
-    return this.vocabularies().map((vocabulary) => {
-      let overlap = 0;
-      for (const prime of primeSet) if (vocabulary.has(prime)) overlap += 1;
-      return overlap;
-    });
+    const hasPrimes = primes.length > 0;
+    if (smf === undefined && !hasPrimes) return [];
+
+    const protoScores =
+      smf !== undefined
+        ? (() => {
+            const cue = smf.toArray();
+            return this.prototypes().map((prototype) => Math.max(0, cosineOf(cue, Array.from(prototype))));
+          })()
+        : null;
+
+    const primeCooccurScores = hasPrimes
+      ? this.shards.map((shard) => shard.bestTracePrimeOverlap(primes, query.amplitudes))
+      : null;
+
+    if (protoScores !== null && primeCooccurScores !== null) {
+      const hasAnyPrimeSignal = primeCooccurScores.some((s) => s > 0);
+      if (hasAnyPrimeSignal) {
+        return protoScores.map((ps, i) => 0.25 * ps + 0.75 * primeCooccurScores[i]);
+      }
+      return protoScores;
+    }
+    if (protoScores !== null) return protoScores;
+    return primeCooccurScores!;
   }
 
   /**
@@ -1226,4 +1198,127 @@ export class ShardedMemoryBank implements MemoryBank {
       vocabulary: vocabularies[index].size
     }));
   }
+
+  /**
+   * Phase 13B: Convex Beckmann-Wardrop / Kerr sparse simplex routing distribution
+   * over shards (`0` `exp()` calls, exact closed-form Frank-Wolfe / water-filling).
+   */
+  kerrBeckmannRoute(query: RecallQuery, gamma = 0.25, loadCongestion = 0.15): Float64Array {
+    const utilities = this.routeScores(query);
+    if (utilities.length === 0) return new Float64Array(0);
+    const maxCap = Math.max(1, this.perShardCapacity());
+    const loads = this.shards.map((s) => s.size / maxCap);
+    return kerrBeckmannSimplexSolve(utilities, { gamma, loads, loadCongestion });
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// PHASE 13B — CONVEX BECKMANN-WARDROP / KERR QUADRATIC SIMPLEX ROUTER
+//             (SurfaceOS Tier-1 `KerrBeckmannMoERouter`, 0 `exp()` calls)
+// ═══════════════════════════════════════════════════════════════════════════
+
+export interface KerrBeckmannOptions {
+  /** Quadratic Kerr self-phase / sparsity stiffness `gamma > 0` (default `0.25`). */
+  gamma?: number;
+  /** Optional normalized per-shard/specialist load ratios `rho_s >= 0`. */
+  loads?: readonly number[];
+  /** Load-congestion penalty coefficient `kappa >= 0` (default `0.15`). */
+  loadCongestion?: number;
+  /** Optional Frank-Wolfe iterations when testing iterative convergence (`0` = exact closed-form active-set water-filling). */
+  frankWolfeSteps?: number;
+}
+
+/**
+ * Solve the strictly convex Beckmann-Wardrop / Kerr potential problem on the
+ * probability simplex `Delta^{K-1} = { w >= 0 : sum_s w_s = 1 }`:
+ *
+ *   `min_{w in Delta}  sum_{s=0}^{K-1} ( -u_s * w_s + 0.5 * c_s * w_s^2 )`
+ *
+ * where `c_s = gamma * (1 + loadCongestion * rho_s) > 0`.
+ * Supports both exact `O(K log K)` KKT water-filling (`0` `exp()` calls, exact
+ * sparse zero-out of non-competitive shards!) and explicit closed-form step
+ * `eta_FW*` Frank-Wolfe iterations.
+ */
+export function kerrBeckmannSimplexSolve(
+  utilities: readonly number[],
+  options: KerrBeckmannOptions = {}
+): Float64Array {
+  const K = utilities.length;
+  if (K === 0) return new Float64Array(0);
+  if (K === 1) return new Float64Array([1.0]);
+
+  const gamma = Math.max(1e-6, options.gamma ?? 0.25);
+  const kappa = Math.max(0, options.loadCongestion ?? 0.15);
+  const c = new Float64Array(K);
+  const invC = new Float64Array(K);
+  for (let s = 0; s < K; s += 1) {
+    const rho = options.loads?.[s] ?? 0;
+    c[s] = gamma * (1 + kappa * Math.max(0, rho));
+    invC[s] = 1 / c[s];
+  }
+
+  const fwSteps = options.frankWolfeSteps ?? 0;
+  if (fwSteps > 0) {
+    // Explicit Frank-Wolfe with exact closed-form line-search step `eta_FW*` (`0` `exp()` calls)
+    const w = new Float64Array(K).fill(1 / K);
+    const d = new Float64Array(K);
+    for (let it = 0; it < fwSteps; it += 1) {
+      // Gradient `g_s = -u_s + c_s * w_s`; LMO picks `s* = argmin_s g_s`
+      let bestS = 0;
+      let minGrad = -utilities[0] + c[0] * w[0];
+      for (let s = 1; s < K; s += 1) {
+        const gs = -utilities[s] + c[s] * w[s];
+        if (gs < minGrad) {
+          minGrad = gs;
+          bestS = s;
+        }
+      }
+      let gradDotD = 0;
+      let curvD = 0;
+      for (let s = 0; s < K; s += 1) {
+        const ds = (s === bestS ? 1 : 0) - w[s];
+        d[s] = ds;
+        const gs = -utilities[s] + c[s] * w[s];
+        gradDotD += gs * ds;
+        curvD += c[s] * ds * ds;
+      }
+      if (gradDotD >= -1e-13 || curvD <= 1e-18) break;
+      const etaStar = Math.max(0, Math.min(1, -gradDotD / curvD));
+      for (let s = 0; s < K; s += 1) w[s] += etaStar * d[s];
+    }
+    return w;
+  }
+
+  // Exact KKT water-filling solution: `w_s = max(0, (u_s - lambda) / c_s)` with `sum w_s = 1`
+  const order = Array.from({ length: K }, (_, i) => i).sort((a, b) => utilities[b] - utilities[a]);
+  let sumUOverC = 0;
+  let sumInvC = 0;
+  let lambda = 0;
+  for (let idx = 0; idx < K; idx += 1) {
+    const s = order[idx];
+    const nextSumU = sumUOverC + utilities[s] * invC[s];
+    const nextSumInv = sumInvC + invC[s];
+    const candLambda = (nextSumU - 1) / nextSumInv;
+    if (utilities[s] > candLambda) {
+      sumUOverC = nextSumU;
+      sumInvC = nextSumInv;
+      lambda = candLambda;
+    } else {
+      break;
+    }
+  }
+
+  const out = new Float64Array(K);
+  let norm = 0;
+  for (let s = 0; s < K; s += 1) {
+    const val = Math.max(0, (utilities[s] - lambda) * invC[s]);
+    out[s] = val;
+    norm += val;
+  }
+  if (norm > 0) {
+    for (let s = 0; s < K; s += 1) out[s] /= norm;
+  } else {
+    out.fill(1 / K);
+  }
+  return out;
 }

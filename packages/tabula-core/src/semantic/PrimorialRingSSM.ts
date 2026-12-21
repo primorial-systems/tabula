@@ -504,3 +504,152 @@ export class PrimorialVectorRingSSM {
     this.steps = Number.isInteger(snap.stepCount) && snap.stepCount >= 0 ? snap.stepCount : 0;
   }
 }
+
+export interface PrimorialContextPrimerOptions {
+  /** Feature dimension (default `64`). */
+  dim?: number;
+  /** Pairwise-coprime CRT periods beyond the `p = 1` unit-lag slot (default `[2, 3, 5, 7, 11, 13]`). */
+  primes?: readonly number[];
+  /** Complex-phasor linear-attention fast-weight decay `gamma` in `(0, 1)` (default `0.85`). */
+  phasorDecay?: number;
+  /** Maximum blend weight when tilting a recall cue (clamped to `[0, 0.5]`, default `0.15`). */
+  blendWeight?: number;
+}
+
+/**
+ * Phase 10B (`SurfaceOS` Tier-1 Port): Non-diffusive multi-turn conversational
+ * context primer combining:
+ *   1. An explicit `p = 1` unit-lag slot for immediate `t - 1` bigram / pronoun carryover,
+ *   2. A `PrimorialVectorRingSSM` (`[2, 3, 5, 7, 11, 13]`) for non-aliasing multi-turn topic recurrence, and
+ *   3. Zero-`sinc` complex-phasor linear-attention fast-weights
+ *      `S_t = gamma * diag(exp(i * omega)) * S_{t-1} + k_t * v_t^T`
+ *      for key-value associative entity priming without EMA exponential blur.
+ */
+export class PrimorialContextPrimer {
+  readonly dim: number;
+  readonly ring: PrimorialVectorRingSSM;
+  readonly blendWeight: number;
+  private readonly gamma: number;
+  private readonly unitLagSlot: Float64Array;
+  private readonly cosOmega: Float64Array;
+  private readonly sinOmega: Float64Array;
+  /** Real & imaginary parts of diagonal-phasor associative fast-weight state (`dim x dim` outer-product projected onto diagonal + low-rank phasor carrier `dim`). */
+  private readonly phasorRe: Float64Array;
+  private readonly phasorIm: Float64Array;
+  private turns = 0;
+
+  constructor(options: PrimorialContextPrimerOptions = {}) {
+    const dim = options.dim ?? 64;
+    if (!Number.isInteger(dim) || dim < 4 || dim > 1024) {
+      throw new RangeError(`PrimorialContextPrimer dim must be in [4, 1024], got ${String(dim)}`);
+    }
+    this.dim = dim;
+    this.ring = new PrimorialVectorRingSSM({
+      primes: options.primes ?? DEFAULT_PRIMORIAL_PERIODS,
+      dim
+    });
+    this.gamma = clampRange(options.phasorDecay ?? 0.85, 0.01, 0.999);
+    this.blendWeight = clampRange(options.blendWeight ?? 0.15, 0, 0.5);
+    this.unitLagSlot = new Float64Array(dim);
+    this.cosOmega = new Float64Array(dim);
+    this.sinOmega = new Float64Array(dim);
+    this.phasorRe = new Float64Array(dim);
+    this.phasorIm = new Float64Array(dim);
+
+    // Log-prime / Diophantine angular velocities `omega_c = 2*pi * frac(c * ln(p_{c%6}))`.
+    const basePrimes = [2, 3, 5, 7, 11, 13];
+    for (let c = 0; c < dim; c += 1) {
+      const p = basePrimes[c % basePrimes.length];
+      const angle = (2 * Math.PI * ((c + 1) * Math.log(p))) % (2 * Math.PI);
+      this.cosOmega[c] = Math.cos(angle);
+      this.sinOmega[c] = Math.sin(angle);
+    }
+  }
+
+  get turnCount(): number {
+    return this.turns;
+  }
+
+  reset(): void {
+    this.ring.reset();
+    this.unitLagSlot.fill(0);
+    this.phasorRe.fill(0);
+    this.phasorIm.fill(0);
+    this.turns = 0;
+  }
+
+  /** Integrate one conversational turn vector (`dim` floats) into `p=1`, CRT rings, and phasor carrier. */
+  integrateVector(vector: ArrayLike<number>, writeGate = 1.0): void {
+    if (vector.length !== this.dim) {
+      throw new RangeError(`Expected vector of length ${this.dim}, got ${vector.length}`);
+    }
+    const g = clampRange(requireFinite(writeGate, 'PrimorialContextPrimer.writeGate'), 0, 1);
+    this.ring.stepVector(vector, g);
+    for (let c = 0; c < this.dim; c += 1) {
+      const v = requireFinite(vector[c], 'PrimorialContextPrimer.vector[c]');
+      this.unitLagSlot[c] = g * v + (1 - g) * this.unitLagSlot[c];
+      const rePrev = this.phasorRe[c];
+      const imPrev = this.phasorIm[c];
+      const rotRe = rePrev * this.cosOmega[c] - imPrev * this.sinOmega[c];
+      const rotIm = rePrev * this.sinOmega[c] + imPrev * this.cosOmega[c];
+      this.phasorRe[c] = this.gamma * rotRe + g * v;
+      this.phasorIm[c] = this.gamma * rotIm;
+    }
+    this.turns += 1;
+  }
+
+  /** Integrate tokenized turn text directly. */
+  integrateTokens(tokens: readonly string[], writeGate = 1.0): void {
+    this.integrateVector(encodeTopicVector(tokens, this.dim), writeGate);
+  }
+
+  /** Immediate `p = 1` (`t - 1`) unit-lag context vector. */
+  readUnitLag(): Float64Array {
+    return new Float64Array(this.unitLagSlot);
+  }
+
+  /**
+   * Read combined context primer vector for a current query: blends immediate
+   * `p = 1` unit-lag (`0.45`), sharpest resonant CRT historical lag (`0.35`,
+   * gated only when coherent margin > 0.15 so unrelated topics add zero noise),
+   * and complex-phasor carrier envelope (`0.20`), L2-normalized.
+   */
+  primeQueryVector(query: ArrayLike<number>, maxLag = 128): Float64Array {
+    if (query.length !== this.dim) {
+      throw new RangeError(`Expected query of length ${this.dim}, got ${query.length}`);
+    }
+    const context = new Float64Array(this.dim);
+    if (this.turns === 0) return Float64Array.from(query);
+
+    let crtVec: Float64Array | null = null;
+    if (this.ring.stepCount >= 2) {
+      const probe = this.ring.probeVectorLag(query, maxLag, 2);
+      if (probe !== null && probe.bestScore > 0.25 && probe.margin >= 0.1) {
+        crtVec = this.ring.recallVectorAtLag(probe.bestLag);
+      }
+    }
+
+    let ctxNormSq = 0;
+    for (let c = 0; c < this.dim; c += 1) {
+      const crtVal = crtVec !== null ? crtVec[c] : 0;
+      const v = 0.45 * this.unitLagSlot[c] + 0.35 * crtVal + 0.2 * this.phasorRe[c];
+      context[c] = v;
+      ctxNormSq += v * v;
+    }
+    if (ctxNormSq < 1e-12) return Float64Array.from(query);
+    const invCtx = 1 / Math.sqrt(ctxNormSq);
+
+    const out = new Float64Array(this.dim);
+    let outNormSq = 0;
+    for (let c = 0; c < this.dim; c += 1) {
+      const blended = (1 - this.blendWeight) * query[c] + this.blendWeight * (context[c] * invCtx);
+      out[c] = blended;
+      outNormSq += blended * blended;
+    }
+    if (outNormSq > 1e-12) {
+      const invOut = 1 / Math.sqrt(outNormSq);
+      for (let c = 0; c < this.dim; c += 1) out[c] *= invOut;
+    }
+    return out;
+  }
+}

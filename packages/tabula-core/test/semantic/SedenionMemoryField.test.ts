@@ -240,9 +240,11 @@ describe('SedenionMemoryField', () => {
     );
   });
 
-  it('toRecord exposes named axes', () => {
-    const field = SedenionMemoryField.zero().set('certainty', 0.75);
-    expect(field.toRecord().certainty).toBe(0.75);
+  it('toRecord exposes named axes (v2 Table 1 canonical names with v1 alias support)', () => {
+    const field = SedenionMemoryField.zero().set('calibration', 0.75).set('certainty', 0.5);
+    expect(field.get('certainty')).toBe(0.5);
+    expect(field.toRecord().consonance).toBe(0.5);
+    expect(field.toRecord().calibration).toBe(0.75);
     expect(Object.keys(field.toRecord())).toHaveLength(16);
   });
 });
@@ -256,8 +258,8 @@ describe('SedenionMemoryField width & projection', () => {
     expect(field.get('coherence')).toBe(0);
     field.set(30, 0.5);
     expect(field.get(30)).toBe(0.5);
-    // Named-axis metadata stays canonical; unnamed dims get axis:N names.
-    expect(field.dominantAxes(1)[0].name).toBe('visual_salience');
+    // Named-axis metadata stays canonical (v2 Table 1 axis 0 = integration); unnamed dims get axis:N names.
+    expect(field.dominantAxes(1)[0].name).toBe('integration');
     field.set(63, 9);
     expect(field.dominantAxes(1)[0].name).toBe('axis:63');
   });

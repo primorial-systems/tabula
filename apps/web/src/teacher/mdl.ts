@@ -205,3 +205,60 @@ export class TokenCostModel {
     return this.unknownCost;
   }
 }
+
+// ═══════════════════════════════════════════════════════════════════════════
+// PHASE 13B — IEEE-754 FLOAT PARAMETER MDL (+32 BITS) & POPPERIAN LEE FIREWALL
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** Honest MDL cost (bits) of one fitted continuous IEEE-754 single-precision real parameter. */
+export const FLOAT32_PARAM_MDL_BITS = 32;
+
+/**
+ * Compute net 2-part Minimum Description Length compression gain (in bits)
+ * and Look-Elsewhere Effect (`p_LEE`) family-wise false-positive probability
+ * for an empirical physical law fitted over `rowCount` noisy observations:
+ *
+ *   `ΔL_MDL = rowCount * log2(logRangeY / (2 * maxRelError)) - (numFloatParams * 32 + log2(numTrials))`
+ *   `p_LEE  = 1 - (1 - min(1, 2 * maxRelError / logRangeY)^(rowCount - numFloatParams))^numTrials`
+ */
+export function evaluateEmpiricalLawFirewall(input: {
+  rowCount: number;
+  numFloatParams: number;
+  numTrials: number;
+  logRangeY: number;
+  maxRelativeError: number;
+  maxAllowedLeePValue?: number;
+}): {
+  netMdlGainBits: number;
+  pSingle: number;
+  pLee: number;
+  passesFirewall: boolean;
+} {
+  const n = Math.max(1, input.rowCount);
+  const df = Math.max(1, input.numFloatParams);
+  const trials = Math.max(1, input.numTrials);
+  const span = Math.max(0.5, input.logRangeY);
+  const err = Math.max(1e-9, input.maxRelativeError);
+  const alpha = input.maxAllowedLeePValue ?? 0.01;
+
+  const freeRows = n - df;
+  if (freeRows < 1) {
+    return { netMdlGainBits: -FLOAT32_PARAM_MDL_BITS * df, pSingle: 1, pLee: 1, passesFirewall: false };
+  }
+
+  const ratio = Math.max(1, span / (2 * err));
+  const dataBitsSaved = n * Math.log2(ratio);
+  const modelCostBits = df * FLOAT32_PARAM_MDL_BITS + Math.log2(trials);
+  const netMdlGainBits = dataBitsSaved - modelCostBits;
+
+  const bandProb = Math.min(1, (2 * err) / span);
+  const pSingle = Math.pow(bandProb, freeRows);
+  const pLee = pSingle >= 1 ? 1 : 1 - Math.pow(1 - pSingle, trials);
+
+  return {
+    netMdlGainBits,
+    pSingle,
+    pLee,
+    passesFirewall: netMdlGainBits > 0 && pLee <= alpha
+  };
+}

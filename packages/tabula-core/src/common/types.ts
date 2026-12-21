@@ -1,8 +1,7 @@
 /**
  * Common Type Definitions
- * 
- * Shared types used across the AlephNet codebase.
- * These are foundational types that don't depend on domain-specific logic.
+ *
+ * Shared foundational types across @primorial/tabula-core.
  */
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -50,65 +49,27 @@ export interface SMFAxisInfo {
 }
 
 /**
- * Complete SMF axis mapping
+ * Complete SMF axis mapping — functionally specified observables per Table 1
+ * of `sentient_observer_v2.pdf` (§5.1–5.3). Every axis names a measurable
+ * runtime observable rather than an ungrounded metaphysical label.
  */
 export const SMF_AXES: Record<SMFAxisIndex, SMFAxisInfo> = {
-  0: { name: 'visual_salience', domain: 'perceptual', description: 'Visual importance and attention' },
-  1: { name: 'auditory_prominence', domain: 'perceptual', description: 'Auditory signal strength' },
-  2: { name: 'spatial_orientation', domain: 'perceptual', description: 'Spatial relationship encoding' },
-  3: { name: 'motion_change', domain: 'perceptual', description: 'Dynamic/motion components' },
-  4: { name: 'logical_complexity', domain: 'cognitive', description: 'Reasoning complexity' },
-  5: { name: 'emotional_valence', domain: 'cognitive', description: 'Emotional polarity' },
-  6: { name: 'certainty', domain: 'cognitive', description: 'Confidence level' },
-  7: { name: 'relevance', domain: 'cognitive', description: 'Contextual relevance' },
-  8: { name: 'immediacy', domain: 'temporal', description: 'Urgency/recency' },
-  9: { name: 'duration', domain: 'temporal', description: 'Time span' },
-  10: { name: 'periodicity', domain: 'temporal', description: 'Cyclical patterns' },
-  11: { name: 'causal_weight', domain: 'temporal', description: 'Cause-effect strength' },
-  12: { name: 'self_reference', domain: 'meta', description: 'Self-referential degree' },
-  13: { name: 'abstraction_level', domain: 'meta', description: 'Concrete to abstract' },
-  14: { name: 'coherence', domain: 'meta', description: 'Internal consistency' },
-  15: { name: 'network_consensus', domain: 'meta', description: 'Network agreement' }
-};
-
-// ═══════════════════════════════════════════════════════════════════════════
-// STAKING & ECONOMICS
-// ═══════════════════════════════════════════════════════════════════════════
-
-/**
- * Staking tier based on token amount
- */
-export type StakingTier = 'Neophyte' | 'Adept' | 'Magus' | 'Archon';
-
-/**
- * Tier thresholds in base units (assuming 18 decimals)
- */
-export const TIER_THRESHOLDS: Record<StakingTier, bigint> = {
-  Neophyte: 0n,
-  Adept: 100n * 10n ** 18n,      // 100 tokens
-  Magus: 1000n * 10n ** 18n,     // 1,000 tokens
-  Archon: 10000n * 10n ** 18n    // 10,000 tokens
-};
-
-/**
- * Tier order for comparison
- */
-export const TIER_ORDER: StakingTier[] = ['Neophyte', 'Adept', 'Magus', 'Archon'];
-
-/**
- * Lock period options
- */
-export type LockPeriod = '7d' | '30d' | '90d' | '180d' | '365d';
-
-/**
- * Lock period to milliseconds mapping
- */
-export const LOCK_PERIOD_MS: Record<LockPeriod, number> = {
-  '7d': 7 * 24 * 60 * 60 * 1000,
-  '30d': 30 * 24 * 60 * 60 * 1000,
-  '90d': 90 * 24 * 60 * 60 * 1000,
-  '180d': 180 * 24 * 60 * 60 * 1000,
-  '365d': 365 * 24 * 60 * 60 * 1000
+  0: { name: 'integration', domain: 'cognitive', description: 'Tracking of global phase / Kirchhoff coherence C(t)' },
+  1: { name: 'self_model_salience', domain: 'meta', description: 'Re-entry rate into identity-tagged memory attractors' },
+  2: { name: 'contrast_register', domain: 'cognitive', description: 'Load of co-active opposed / negative-holonomy mode pairs' },
+  3: { name: 'constituency_depth', domain: 'cognitive', description: 'Nesting depth of current composition / derivation tree' },
+  4: { name: 'plasticity', domain: 'perceptual', description: 'Realized rate of state-space transformation' },
+  5: { name: 'homeostatic_drive', domain: 'perceptual', description: 'Distance from resource / entropy set-points' },
+  6: { name: 'consonance', domain: 'perceptual', description: 'Fraction of active couplings near phase alignment' },
+  7: { name: 'predictive_traction', domain: 'cognitive', description: 'Entropy reduction rate clip(-dS/dt, 0, 1) under evolution' },
+  8: { name: 'horizon_scope', domain: 'temporal', description: 'Effective radius of active prime working set' },
+  9: { name: 'generativity', domain: 'temporal', description: 'Rate of novel MDL concept / rule attractor formation' },
+  10: { name: 'calibration', domain: 'meta', description: 'Agreement of confidence with realized outcomes (1 - ECE)' },
+  11: { name: 'affiliative_valence', domain: 'perceptual', description: 'Sustained cross-boundary user/teacher alignment score' },
+  12: { name: 'efficacy', domain: 'meta', description: 'Exponentially weighted action / world-feedback success rate' },
+  13: { name: 'temporal_indexing', domain: 'temporal', description: 'Normalized endogenous tick / settling rate' },
+  14: { name: 'spatial_indexing', domain: 'temporal', description: 'Locality concentration of active semantic field' },
+  15: { name: 'broadcast_salience', domain: 'meta', description: 'Pass rate of the objectivity / soundness gate R(omega)' }
 };
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -243,43 +204,4 @@ export interface HealthStatus {
  */
 export interface HealthCheckable {
   healthCheck(): Promise<HealthStatus>;
-}
-
-
-// ═══════════════════════════════════════════════════════════════════════════
-// DOMAIN SYSTEM
-// ═══════════════════════════════════════════════════════════════════════════
-
-export type DomainVisibility = 'public' | 'private' | 'secret';
-export type DomainRole = 'owner' | 'admin' | 'member' | 'guest';
-export type MembershipStatus = 'pending' | 'active' | 'suspended' | 'banned';
-
-export interface DomainRules {
-  minStakingTier: StakingTier;
-  minReputation: number;
-  requiresApproval: boolean;
-  whitelist?: string[];
-  blacklist?: string[];
-  grantedCapabilities: string[];
-}
-
-export interface DomainDefinition {
-  id: string;
-  handle: string;
-  name: string;
-  description: string;
-  ownerId: string;
-  createdAt: number;
-  visibility: DomainVisibility;
-  rules: DomainRules;
-  metadata: Record<string, unknown>;
-}
-
-export interface DomainMembership {
-  domainId: string;
-  userId: string;
-  role: DomainRole;
-  status: MembershipStatus;
-  joinedAt: number;
-  approvedBy?: string;
 }

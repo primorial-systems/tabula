@@ -132,3 +132,28 @@ export function compositeScore(
   return { parts: { fluency, novelty, relevance, resonance }, composite, partial: !hasResonance };
 }
 
+/**
+ * Phase 13B: Structural Graph-Entailment Judge Channel (`JUDGE_STRUCTURAL`),
+ * orthogonal to surface n-gram fluency (`NMI <= 0.20` against lexical judges):
+ * checks fraction of answer content pairs supported by stored relation-graph edges.
+ */
+export function structuralEntailmentGrade(
+  answer: string,
+  knownTriples: ReadonlyArray<{ readonly subject: string; readonly object: string }>
+): number {
+  const tokens = new Set(tokenizeText(answer));
+  if (tokens.size < 2 || knownTriples.length === 0) return 0;
+  let backedPairs = 0;
+  const matchedSubjects = new Set<string>();
+  for (const t of knownTriples) {
+    const s = t.subject.trim().toLowerCase();
+    const o = t.object.trim().toLowerCase();
+    if (tokens.has(s) && tokens.has(o)) {
+      backedPairs += 1;
+      matchedSubjects.add(s);
+    }
+  }
+  if (backedPairs === 0) return 0;
+  return Math.min(1, (backedPairs + matchedSubjects.size) / Math.max(2, tokens.size));
+}
+

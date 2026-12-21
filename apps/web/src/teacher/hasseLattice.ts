@@ -132,6 +132,12 @@ export class DivisorHasseLattice {
   private readonly logCodeOf = new Map<string, number>();
   /** Reverse map from intrinsic prime to representative concept name(s). */
   private readonly conceptsByPrime = new Map<bigint, string[]>();
+  /** Phase 12C: Exact transitive descendant count `|desc(word)|` in the condensed DAG. */
+  private readonly descCountOf = new Map<string, number>();
+  /** Phase 12C: Smooth Information Content `IC(word) = -ln((|desc(word)| + 1) / (|V| + 1))`. */
+  private readonly icOf = new Map<string, number>();
+  /** Phase 12C: 8D Lorentz-Hyperboloid spatial coordinate `x in R^8` (`32 B/concept`, `x_0 = sqrt(1 + ||x||^2)`). */
+  private readonly lorentzOf = new Map<string, Float32Array>();
 
   constructor(relations: readonly Relation[], denied: HasseDeniedClaim = DEFAULT_NOT_DENIED) {
     // 1. Collect directed `child -> parent` `is-a` edges respecting `denied`.
@@ -227,6 +233,114 @@ export class DivisorHasseLattice {
         this.intrinsicPrime.set(word, p);
         this.codeOf.set(word, composite);
         this.logCodeOf.set(word, logC);
+      }
+    }
+
+    // 3. Phase 12C: Compute exact transitive descendant counts `|desc(u)|` and smooth IC `IC(u)`:
+    //    Since `sccId = 0 .. S-1` is ancestors-first, reverse order `S-1 .. 0` is leaves-first!
+    const sccChildren: Array<number[]> = Array.from({ length: sccMembers.length }, () => []);
+    for (let cId = 0; cId < sccMembers.length; cId += 1) {
+      for (const pId of sccParents[cId]) sccChildren[pId].push(cId);
+    }
+    const totalConcepts = sortedNodes.length;
+    const sccDescSets: Array<Set<number>> = Array.from({ length: sccMembers.length }, () => new Set<number>());
+    const sccIc = new Float64Array(sccMembers.length);
+    let maxIc = 1e-6;
+    for (let sccId = sccMembers.length - 1; sccId >= 0; sccId -= 1) {
+      const dSet = sccDescSets[sccId];
+      for (const chScc of sccChildren[sccId]) {
+        dSet.add(chScc);
+        for (const sub of sccDescSets[chScc]) dSet.add(sub);
+      }
+      let descWords = Math.max(0, sccMembers[sccId].length - 1);
+      for (const sub of dSet) descWords += sccMembers[sub].length;
+      const ic = -Math.log((descWords + 1) / (totalConcepts + 1));
+      sccIc[sccId] = ic;
+      if (ic > maxIc) maxIc = ic;
+      for (const word of sccMembers[sccId]) {
+        this.descCountOf.set(word, descWords);
+        this.icOf.set(word, ic);
+      }
+    }
+
+    // 4. Phase 12C: 8D Lorentz-Hyperboloid (`H_L^8 subset R^{8,1}`, `32 B/concept`) Entailment Cones
+    const fnv = (str: string): number => {
+      let h = 0x811c9dc5;
+      for (let i = 0; i < str.length; i += 1) {
+        h ^= str.charCodeAt(i);
+        h = Math.imul(h, 0x01000193);
+      }
+      return h >>> 0;
+    };
+    const unitHashDir8 = (seedStr: string): Float64Array => {
+      const v = new Float64Array(8);
+      let nSq = 0;
+      for (let d = 0; d < 8; d += 1) {
+        const h = fnv(`${d}:${seedStr}`);
+        const val = (h / 0xffffffff) * 2 - 1;
+        v[d] = val;
+        nSq += val * val;
+      }
+      const inv = nSq > 1e-18 ? 1 / Math.sqrt(nSq) : 1;
+      for (let d = 0; d < 8; d += 1) v[d] *= inv;
+      return v;
+    };
+
+    const sccDir: Float64Array[] = new Array(sccMembers.length);
+    const sccRadius = new Float64Array(sccMembers.length);
+    const CONE_K = 0.45;
+
+    for (let sccId = 0; sccId < sccMembers.length; sccId += 1) {
+      const rep = sccMembers[sccId][0];
+      const parents = [...sccParents[sccId]];
+      if (parents.length === 0) {
+        sccDir[sccId] = unitHashDir8(`root:${rep}`);
+        sccRadius[sccId] = 0.35 + 0.25 * (sccIc[sccId] / maxIc);
+      } else {
+        const bary = new Float64Array(8);
+        let maxParentR = 0;
+        for (const pId of parents) {
+          const w = Math.max(0.1, sccIc[pId]);
+          for (let d = 0; d < 8; d += 1) bary[d] += w * sccDir[pId][d];
+          if (sccRadius[pId] > maxParentR) maxParentR = sccRadius[pId];
+        }
+        let bNorm = Math.hypot(...bary);
+        if (bNorm < 1e-12) {
+          const fallback = unitHashDir8(`fb:${rep}`);
+          bary.set(fallback);
+          bNorm = 1;
+        } else {
+          for (let d = 0; d < 8; d += 1) bary[d] /= bNorm;
+        }
+
+        // Tangent perturbation strictly inside parent's Lorentz aperture cone `psi(p)`
+        const rawPert = unitHashDir8(`child:${rep}`);
+        let dot = 0;
+        for (let d = 0; d < 8; d += 1) dot += rawPert[d] * bary[d];
+        let tNormSq = 0;
+        for (let d = 0; d < 8; d += 1) {
+          rawPert[d] -= dot * bary[d];
+          tNormSq += rawPert[d] * rawPert[d];
+        }
+        const tInv = tNormSq > 1e-18 ? 1 / Math.sqrt(tNormSq) : 0;
+        const parentSinh = Math.max(0.25, Math.sinh(maxParentR));
+        const halfAperture = Math.asin(Math.min(0.75, CONE_K / parentSinh));
+        const theta = 0.38 * halfAperture;
+        const cosT = Math.cos(theta);
+        const sinT = Math.sin(theta);
+        const dir = new Float64Array(8);
+        for (let d = 0; d < 8; d += 1) {
+          dir[d] = cosT * bary[d] + sinT * (rawPert[d] * tInv);
+        }
+        sccDir[sccId] = dir;
+        sccRadius[sccId] = maxParentR + 0.32 + 0.25 * (sccIc[sccId] / maxIc);
+      }
+
+      const sinhR = Math.sinh(sccRadius[sccId]);
+      for (const word of sccMembers[sccId]) {
+        const coords = new Float32Array(8);
+        for (let d = 0; d < 8; d += 1) coords[d] = sccDir[sccId][d] * sinhR;
+        this.lorentzOf.set(word, coords);
       }
     }
   }
@@ -331,5 +445,108 @@ export class DivisorHasseLattice {
       maximal.push({ word: cand.word, code: cand.code });
     }
     return maximal.map((m) => m.word);
+  }
+
+  /** Exact transitive descendant count `|desc(word)|` in the Hasse DAG. */
+  descendantCount(word: string): number {
+    return this.descCountOf.get(word.trim().toLowerCase()) ?? 0;
+  }
+
+  /**
+   * Smooth Information Content `IC(word) = -ln((|desc(word)| + 1) / (|V| + 1))` (Phase 12C).
+   * Rises smoothly from ubiquitous root categories (`animal`, `entity`) to specific leaves (`zebu`).
+   */
+  informationContent(word: string): number {
+    return this.icOf.get(word.trim().toLowerCase()) ?? 0;
+  }
+
+  /**
+   * Smooth Information-Content Lin Similarity over Lowest Common Ancestors:
+   *   `2 * max_{w in LCA(a, b)} IC(w) / (IC(a) + IC(b))` in `[0, 1]`.
+   */
+  icSimilarity(a: string, b: string): number {
+    const aName = a.trim().toLowerCase();
+    const bName = b.trim().toLowerCase();
+    if (aName === bName) return this.icOf.has(aName) ? 1 : 0;
+    const lcas = this.lowestCommonAncestors(aName, bName);
+    if (lcas.length === 0) return 0;
+    let bestLcaIc = 0;
+    for (const w of lcas) {
+      const wIc = this.icOf.get(w) ?? 0;
+      if (wIc > bestLcaIc) bestLcaIc = wIc;
+    }
+    const denom = (this.icOf.get(aName) ?? 0) + (this.icOf.get(bName) ?? 0);
+    return denom > 0 ? Math.min(1, (2 * bestLcaIc) / denom) : 0;
+  }
+
+  /** 8D Lorentz-Hyperboloid spatial coordinate `x in R^8` (`32 B/concept`), or `null` if unindexed. */
+  lorentzCoords(word: string): Float32Array | null {
+    return this.lorentzOf.get(word.trim().toLowerCase()) ?? null;
+  }
+
+  /** Exact geodesic distance `d_L(a, b) = arcosh(x_{a,0}*x_{b,0} - <x_a, x_b>)` on `H_L^8`. */
+  lorentzDistance(a: string, b: string): number {
+    const xa = this.lorentzCoords(a);
+    const xb = this.lorentzCoords(b);
+    if (xa === null || xb === null) return Infinity;
+    let naSq = 0;
+    let nbSq = 0;
+    let dot = 0;
+    for (let d = 0; d < 8; d += 1) {
+      naSq += xa[d] * xa[d];
+      nbSq += xb[d] * xb[d];
+      dot += xa[d] * xb[d];
+    }
+    const xa0 = Math.sqrt(1 + naSq);
+    const xb0 = Math.sqrt(1 + nbSq);
+    const minkowskiNeg = Math.max(1, xa0 * xb0 - dot);
+    return Math.acosh(minkowskiNeg);
+  }
+
+  /**
+   * 8D Lorentz-Hyperboloid Entailment-Cone Scorer (`H_L^8`, `32 B/concept`):
+   *   - `exactDivisorEntails`: true iff `C(specific) % C(general) === 0n` (required for flat assertions -> 0% sibling FP!).
+   *   - `hedgedConeScore` in `[0, 1]`: continuous graded hyperbolic entailment score for hedged analogical / held-out
+   *     ConceptNet hypernym recovery (`TASKS.md #62`), combining radial specificity order `r_specific > r_general`
+   *     with Lorentz angular aperture inclusion.
+   */
+  lorentzConeScore(general: string, specific: string): {
+    exactDivisorEntails: boolean;
+    insideCone: boolean;
+    hedgedConeScore: number;
+    hedgedOnly: true;
+  } {
+    const exactDivisorEntails = this.isSubkindOf(specific, general);
+    const xu = this.lorentzCoords(general);
+    const xv = this.lorentzCoords(specific);
+    if (xu === null || xv === null) {
+      return { exactDivisorEntails, insideCone: false, hedgedConeScore: 0, hedgedOnly: true };
+    }
+    let ruSq = 0;
+    let rvSq = 0;
+    let dot = 0;
+    for (let d = 0; d < 8; d += 1) {
+      ruSq += xu[d] * xu[d];
+      rvSq += xv[d] * xv[d];
+      dot += xu[d] * xv[d];
+    }
+    const ru = Math.sqrt(ruSq);
+    const rv = Math.sqrt(rvSq);
+    if (rv <= ru + 1e-6) {
+      // A less-specific or equal-depth sibling/parent cannot sit strictly deeper inside general's cone
+      return { exactDivisorEntails, insideCone: false, hedgedConeScore: 0, hedgedOnly: true };
+    }
+    const xu0 = Math.sqrt(1 + ruSq);
+    const xv0 = Math.sqrt(1 + rvSq);
+    const innerNeg = Math.max(1 + 1e-12, xu0 * xv0 - dot);
+    const denom = Math.max(1e-12, ru * Math.sqrt(innerNeg * innerNeg - 1));
+    const cosXi = Math.max(-1, Math.min(1, (xv0 - xu0 * innerNeg) / denom));
+    const xi = Math.acos(cosXi);
+    const halfAperture = Math.asin(Math.min(0.85, 0.45 / Math.max(0.25, ru)));
+    const insideCone = xi <= halfAperture;
+    const angularScore = Math.max(0, 1 - xi / Math.PI);
+    const distPenalty = Math.exp(-0.35 * Math.acosh(innerNeg));
+    const hedgedConeScore = Math.max(0, Math.min(1, (insideCone ? 0.65 : 0.25) * angularScore + 0.35 * distPenalty));
+    return { exactDivisorEntails, insideCone, hedgedConeScore, hedgedOnly: true };
   }
 }

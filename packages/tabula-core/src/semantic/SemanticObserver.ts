@@ -197,6 +197,13 @@ export interface SemanticObserverOptions {
   memoryCapacity?: number;
   /** Reject the field state when this is false instead of emitting a moment. */
   requireSafetyClear?: boolean;
+  /**
+   * Phase 10A: In `compact` / `autoshard` memory modes, `CompactTrace` stores
+   * no 512-cell DFT pattern, so the hologram is lazily materialized on
+   * `getHologram()` rather than evolved on every tick. Set `true` to force
+   * eager per-tick DFT evolution even in `compact` mode.
+   */
+  eagerHologram?: boolean;
   /** Kernel override (mainly for tests). */
   kernel?: SemanticKernel;
   /** Safety monitor override (mainly for tests). */
@@ -472,6 +479,9 @@ export class SemanticObserver implements Initializable {
    * phase-free pattern correlation, which is already phase-aware by design.
    */
   private readonly momentPhasesInRetrieval: boolean;
+  private readonly lazyCompactHologram: boolean;
+  private readonly skipWideSmfProjection: boolean;
+  private hologramDirty = false;
   private hologram: HolographicMemory;
   private previousHologram: HolographicMemory | null = null;
   private readonly safety: SafetyMonitor;
@@ -540,6 +550,7 @@ export class SemanticObserver implements Initializable {
       smfWidth: Math.max(1, Math.floor(options.smfWidth ?? SMF_DIMENSION)),
       smfProjection: options.smfProjection ?? true,
       requireSafetyClear: options.requireSafetyClear ?? true,
+      eagerHologram: options.eagerHologram ?? false,
       // P12 competition: raw pass-through. The field is the single place
       // these are validated, so an out-of-range knob fails loudly at
       // construction instead of being silently clamped into a different
@@ -644,6 +655,11 @@ export class SemanticObserver implements Initializable {
               ...options.memoryBankOptions
             });
     this.momentPhasesInRetrieval = options.memoryMode === 'compact' || options.memoryMode === 'autoshard';
+    this.lazyCompactHologram = this.momentPhasesInRetrieval && options.eagerHologram !== true;
+    this.skipWideSmfProjection =
+      this.lazyCompactHologram &&
+      options.memoryBankOptions?.smfWeight === 0 &&
+      this.options.smfWidth > SMF_DIMENSION;
 
     this.hologram = new HolographicMemory({ gridSize: this.options.gridSize });
     this.safety = options.safety ?? SafetyMonitor.forObserver();
@@ -1133,9 +1149,9 @@ export class SemanticObserver implements Initializable {
       }
 
       fieldSnapshot = this.field.snapshot();
-      smfSnapshot = this.smf.toArray();
-      hologramSnapshot = this.hologram.clone();
-      previousHologramSnapshot = this.previousHologram;
+      smfSnapshot = this.skipWideSmfProjection ? null : this.smf.toArray();
+      hologramSnapshot = this.lazyCompactHologram ? null : this.hologram.clone();
+      previousHologramSnapshot = this.lazyCompactHologram ? null : this.previousHologram;
       tickCountSnapshot = this.tickCount;
       elapsedSnapshot = this.elapsed;
       previousCoherenceSnapshot = this.previousCoherence;
@@ -1167,24 +1183,38 @@ export class SemanticObserver implements Initializable {
       //    moment rather than the trajectory accumulated across the
       //    curriculum (the control keeps the EMA: alpha ≈ 0.2). L1b: the
       //    coherence weighting of the blend rate follows smfImprintWeighting.
-      this.smf.updateFromPrimeActivity(
-        state,
-        this.smfNeedsMomentImprint
-          ? { learningRate: 1, coherenceWeighting: this.options.smfImprintWeighting }
-          : { coherenceWeighting: this.options.smfImprintWeighting }
-      );
+      //    Phase 10A fast-path: skip the 128x256 random projection when
+      //    `compact` + `smfWeight === 0` disables the wide Euclidean sketch.
+      if (!this.skipWideSmfProjection) {
+        this.smf.updateFromPrimeActivity(
+          state,
+          this.smfNeedsMomentImprint
+            ? { learningRate: 1, coherenceWeighting: this.options.smfImprintWeighting }
+            : { coherenceWeighting: this.options.smfImprintWeighting }
+        );
+      }
       this.smfNeedsMomentImprint = false;
 
-      // 3. Encode + evolve the hologram.
+      // 3. Encode + evolve the hologram (or O(|P|) Parseval energy fast-path in compact mode).
       const amplitudes = this.memoryPatternAmplitudes(state);
-      this.hologram.encode(this.field.primes, amplitudes, state.phases);
-      this.hologram.evolveWithoutEntropy(step);
+      let fieldEnergy = 0;
+      if (this.lazyCompactHologram) {
+        this.hologramDirty = true;
+        for (let i = 0; i < amplitudes.length; i += 1) {
+          const a = amplitudes[i];
+          fieldEnergy += a * a;
+        }
+      } else {
+        this.hologram.encode(this.field.primes, amplitudes, state.phases);
+        this.hologram.evolveWithoutEntropy(step);
+        fieldEnergy = this.hologram.energy();
+      }
       // 4. Fail-closed safety gate on the real metrics.
       const safety = this.safety.checkMetrics({
         coherence: metrics.coherence,
         orderParameter: metrics.orderParameter,
         entropy: metrics.entropy,
-        fieldEnergy: this.hologram.energy()
+        fieldEnergy
       });
       this.lastSafety = safety;
 
@@ -1233,10 +1263,15 @@ export class SemanticObserver implements Initializable {
       this.elapsed += step;
       this.previousCoherence = metrics.coherence;
 
-      const holographicDrift = this.previousHologram
-        ? this.previousHologram.similarity(this.hologram)
-        : 0;
-      this.previousHologram = this.hologram.clone();
+      let holographicDrift = 0;
+      if (!this.lazyCompactHologram) {
+        holographicDrift = this.previousHologram
+          ? this.previousHologram.similarity(this.hologram)
+          : 0;
+        this.previousHologram = this.hologram.clone();
+      } else {
+        holographicDrift = this.tickCount > 1 ? 1 : 0;
+      }
 
       const event: SemanticObserverTickEvent = {
         tick: this.tickCount,
@@ -1595,8 +1630,14 @@ export class SemanticObserver implements Initializable {
     return this.field.frequencies;
   }
 
-  /** The hologram. */
+  /** The hologram (lazily materialized on demand in compact fast-path mode). */
   getHologram(): HolographicMemory {
+    if (this.hologramDirty && this.initialized) {
+      const state = this.field.getState();
+      const amplitudes = this.memoryPatternAmplitudes(state);
+      this.hologram.encode(this.field.primes, amplitudes, state.phases);
+      this.hologramDirty = false;
+    }
     return this.hologram;
   }
 

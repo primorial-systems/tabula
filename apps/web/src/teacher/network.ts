@@ -806,4 +806,29 @@ export class ObserverNetwork {
   get memberNames(): string[] {
     return this.members.map((m) => m.name);
   }
+
+  /** Attach an optional `CouncilIsolationPort` plugin (defaults to Open-Core majority isolation). */
+  setCouncilIsolationPort(port: CouncilIsolationPort): void {
+    COUNCIL_ISOLATION_REGISTRY.set(this, port);
+  }
+
+  /** Audit a round's member verdicts through the active `CouncilIsolationPort`. */
+  isolateAnomalousVerdicts(verdicts: readonly CouncilMemberVerdict[]): CouncilIsolationVerdict {
+    const port = COUNCIL_ISOLATION_REGISTRY.get(this) ?? createDefaultOpenCoreExtensions().councilIsolation;
+    const inputs: CouncilPeerVerdictInput[] = verdicts.map((v) => ({
+      peerId: v.name,
+      claimKey: v.response.trim().toLowerCase(),
+      confidence: v.confidence ?? 0.5,
+      citedEdgeKeys: v.citedEdges.map(edgeKeyOf)
+    }));
+    return port.isolateAnomalousPeers(inputs);
+  }
 }
+
+import {
+  createDefaultOpenCoreExtensions,
+  type CouncilIsolationPort,
+  type CouncilIsolationVerdict,
+  type CouncilPeerVerdictInput
+} from '@primorial/tabula-core';
+const COUNCIL_ISOLATION_REGISTRY = new WeakMap<ObserverNetwork, CouncilIsolationPort>();

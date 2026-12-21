@@ -124,6 +124,12 @@ const CURRICULUM_EVERY = positive(process.env.OBSERVER_CURRICULUM_EVERY);
 const CURRICULUM_BUDGET = positive(process.env.OBSERVER_CURRICULUM_BUDGET);
 
 const SHIPPED_SMF_OFF_GATES = new URL('../../../../bench/calibration/conversation-gates-smf-off.json', import.meta.url).pathname;
+// Phase 10A: Default the standalone observer server to the verified `smf-off`
+// fast-path readout (`ROC AUC = 1.000`, `0/240` FP) unless `--legacy-smf` or
+// an explicit `OBSERVER_SMF_WEIGHT` env override is passed.
+if (process.env.OBSERVER_SMF_WEIGHT === undefined && !process.argv.includes('--legacy-smf')) {
+  process.env.OBSERVER_SMF_WEIGHT = '0';
+}
 const SMF_OFF_ACTIVE = process.env.OBSERVER_SMF_WEIGHT !== undefined && Number(process.env.OBSERVER_SMF_WEIGHT) === 0;
 const GATES_FILE =
   process.env.OBSERVER_GATES_FILE !== undefined
@@ -246,11 +252,33 @@ async function main(): Promise<void> {
 
   bootPromise = server.boot();
   const state = await bootPromise;
+
+  // Optional external extension plugin hook (`OBSERVER_ENTERPRISE_PLUGIN` module specifier or path):
+  const pluginSpec = (process.env.OBSERVER_ENTERPRISE_PLUGIN ?? '').trim();
+  let loadedSuiteName = 'open-core';
+  if (pluginSpec.length > 0) {
+    try {
+      const mod = (await import(pluginSpec)) as {
+        createEnterpriseExtensionSuite?: () => import('@primorial/tabula-core').TabulaExtensionSuite;
+        default?: { createEnterpriseExtensionSuite?: () => import('@primorial/tabula-core').TabulaExtensionSuite };
+      };
+      const factory = mod.createEnterpriseExtensionSuite ?? mod.default?.createEnterpriseExtensionSuite;
+      if (typeof factory === 'function') {
+        const suite = factory();
+        server.teacher?.setExtensionSuite(suite);
+        loadedSuiteName = suite.suiteName;
+      }
+    } catch (pluginErr) {
+      console.warn('[observer-server] optional extension plugin skipped:', pluginErr instanceof Error ? pluginErr.message : pluginErr);
+    }
+  }
+
   // eslint-disable-next-line no-console
   console.log(
     `[observer-server] booted — ${state.learned}/${state.total} words · competency ${(state.competency * 100).toFixed(1)}% · ` +
       `restored ${state.restored} traces${state.freshTrained ? ' (fresh core trained)' : ''} · data ${DATA_DIR} · store ${STORE}` +
       ` · readout ${process.env.OBSERVER_SMF_WEIGHT !== undefined && Number(process.env.OBSERVER_SMF_WEIGHT) === 0 ? 'smf-off (index-only)' : 'control (SMF term on)'}` +
+      ` · extensions ${loadedSuiteName}` +
       (GATES_FILE.length > 0 ? ' · calibrated gates' : ' · hand-constant gates') +
       (CORPUS.length > 0 ? ` · corpus ${CORPUS}` : ' · no corpus') +
       (CORPUS.length > 0 ? ` (feed ${CURRICULUM_BUDGET ?? 1000} rows every ${CURRICULUM_EVERY ?? 5} cycles)` : '')

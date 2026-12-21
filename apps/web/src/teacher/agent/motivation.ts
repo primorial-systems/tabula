@@ -42,7 +42,7 @@ import {
 
 export function MotivationMixin<TBase extends Constructor<TeacherAgentCore & CrossFacultyApi>>(Base: TBase) {
   return class MotivationFaculty extends Base {
-    protected driveTemperatureLaw: 'linear' | 'dark-trap' = 'linear';
+    protected driveTemperatureLaw: 'linear' | 'dark-trap' = 'dark-trap';
     protected curiosityPolicy: 'kirchhoff' | 'deficit' = 'kirchhoff';
 
     /** Select `'kirchhoff'` (E[ΔH_Kirchhoff] active closure) or `'deficit'` (legacy encounter/miss order). */
@@ -307,9 +307,15 @@ export function MotivationMixin<TBase extends Constructor<TeacherAgentCore & Cro
      *  gate excludes EVERY option, answering is the sane default — never a
      *  silent bypass of the gate (chooseBehavior returns null in that case). */
     chooseNext(utterance: string, options: readonly BehaviorOption[]): BehaviorOption {
-      // M4 (21.2): arbitration explores — Boltzmann sampling at the drive
-      // temperature, on the session-seeded stream (deterministic per seed).
-      const choice = chooseBehavior(this.drives(utterance), options, this.behaviorWeights, this.availableBehaviors(), this.arbitrationRng);
+      // M4 (21.2) + Phase 10B: arbitration explores at the active drive temperature law (`dark-trap` default).
+      const choice = chooseBehavior(
+        this.drives(utterance),
+        options,
+        this.behaviorWeights,
+        this.availableBehaviors(),
+        this.arbitrationRng,
+        this.driveTemperatureLaw
+      );
       return choice ?? 'answer';
     }
 

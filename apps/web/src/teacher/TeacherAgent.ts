@@ -2021,4 +2021,24 @@ export class TeacherAgent extends TeacherAgentComposed {
     this.maybePersist();
     return report;
   }
+
+  /** Attach an optional extension suite (`TabulaExtensionSuite`) at runtime without modifying core line anchors. */
+  setExtensionSuite(suite: import('@primorial/tabula-core').TabulaExtensionSuite): void {
+    TEACHER_EXTENSION_REGISTRY.set(this, suite);
+  }
+
+  /** Retrieve the active extension suite (falls back lazily to Open-Core defaults). */
+  getExtensionSuite(): import('@primorial/tabula-core').TabulaExtensionSuite {
+    let suite = TEACHER_EXTENSION_REGISTRY.get(this);
+    if (suite === undefined) {
+      // Dynamic lookup from already-imported core helpers:
+      suite = DEFAULT_TEACHER_EXTENSION_SUITE();
+      TEACHER_EXTENSION_REGISTRY.set(this, suite);
+    }
+    return suite;
+  }
 }
+
+import { createDefaultOpenCoreExtensions, type TabulaExtensionSuite } from '@primorial/tabula-core';
+const TEACHER_EXTENSION_REGISTRY = new WeakMap<TeacherAgent, TabulaExtensionSuite>();
+const DEFAULT_TEACHER_EXTENSION_SUITE = (): TabulaExtensionSuite => createDefaultOpenCoreExtensions();

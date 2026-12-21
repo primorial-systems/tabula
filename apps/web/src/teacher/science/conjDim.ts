@@ -226,3 +226,77 @@ export function dimensionOfTerms(terms: readonly PowerTerm[], available: readonl
   }
   return dimension(out as Partial<Record<(typeof BASE_DIMENSIONS)[number], Rational>>);
 }
+
+// ═══════════════════════════════════════════════════════════════════════════
+// PHASE 13B — PRIMITIVE INTEGER-LATTICE BUCKINGHAM-PI BASIS (`Z^n` HNF)
+// ═══════════════════════════════════════════════════════════════════════════
+
+function gcdInt(a: number, b: number): number {
+  let x = Math.abs(Math.trunc(a));
+  let y = Math.abs(Math.trunc(b));
+  while (y !== 0) {
+    const t = x % y;
+    x = y;
+    y = t;
+  }
+  return x;
+}
+
+function lcmInt(a: number, b: number): number {
+  if (a === 0 || b === 0) return 0;
+  return Math.abs(Math.trunc(a / gcdInt(a, b)) * Math.trunc(b));
+}
+
+export interface IntegerPiVector {
+  /** Primitive coprime integer exponents `(e_1, ..., e_n) in Z^n` (`gcd(|e_i|) === 1`, first non-zero `> 0`). */
+  readonly exponents: readonly number[];
+  /** Human-readable dimensionless `Pi` monomial. */
+  readonly monomial: string;
+}
+
+/**
+ * Compute the canonical primitive integer-lattice (`Z^n`, Hermite/saturation-normalized)
+ * Buckingham-Pi nullspace basis solving `D * e = 0` for `available` physical quantities.
+ * Guarantees exact dimensionless invariance (`D * e === 0` in `Q^6`) with coprime integer exponents.
+ */
+export function integerBuckinghamPiBasis(available: readonly NamedQuantity[]): IntegerPiVector[] {
+  if (available.length === 0) return [];
+  const zeroTarget = dimension({});
+  const proposal = conjDim(zeroTarget, available);
+  if (proposal.verdict !== 'underdetermined') return [];
+
+  const indexByName = new Map<string, number>();
+  available.forEach((q, idx) => indexByName.set(q.name, idx));
+
+  return proposal.groups.map((grp) => {
+    const ratVec: Rational[] = Array.from({ length: available.length }, () => rational(0));
+    for (const term of grp.terms) {
+      const idx = indexByName.get(term.name);
+      if (idx !== undefined) ratVec[idx] = term.exponent;
+    }
+    // Clear denominators via LCM, then divide by GCD to obtain primitive Z^n lattice vector
+    let denomLcm = 1;
+    for (const r of ratVec) denomLcm = lcmInt(denomLcm, r.denominator);
+    const ints = ratVec.map((r) => Math.trunc((r.numerator * denomLcm) / r.denominator));
+    let gAll = 0;
+    for (const v of ints) gAll = gcdInt(gAll, v);
+    if (gAll > 1) {
+      for (let i = 0; i < ints.length; i += 1) ints[i] = Math.trunc(ints[i] / gAll);
+    }
+    // Canonical sign: first non-zero entry positive
+    const firstNz = ints.find((v) => v !== 0) ?? 1;
+    if (firstNz < 0) {
+      for (let i = 0; i < ints.length; i += 1) ints[i] = -ints[i];
+    }
+    const parts: string[] = [];
+    for (let i = 0; i < ints.length; i += 1) {
+      if (ints[i] === 0) continue;
+      const sym = available[i].symbol ?? available[i].name;
+      parts.push(ints[i] === 1 ? sym : `${sym}^${ints[i]}`);
+    }
+    return {
+      exponents: ints,
+      monomial: parts.join(' · ')
+    };
+  });
+}

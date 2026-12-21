@@ -62,6 +62,10 @@
  */
 
 import { SedenionMemoryField, SMF_DIMENSION } from './SedenionMemoryField';
+import {
+  composeOctonionPhrase,
+  hilbertPolyaPrimeWeight
+} from './OctonionComposition';
 import { clampRange, requireFinite, safeDivide } from './numeric';
 import { randomUUID } from '../common/random';
 
@@ -107,6 +111,8 @@ export interface TraceLike {
   consolidated: boolean;
   smfEntropy: number;
   readonly metadata: Readonly<Record<string, unknown>>;
+  /** Phase 11B: Optional 8D unit Octonion composition vector (`O_1`, `32 B`). */
+  readonly octonion?: Float32Array;
 }
 
 export interface RecallQuery {
@@ -145,6 +151,9 @@ export interface RecallQuery {
    * `primes`/`phases`. Used only in the 'coRotating' phaseTerm mode.
    */
   phaseFrequencies?: readonly number[];
+  /** Phase 11B: Cue utterance text or precomputed 8D unit Octonion (`O_1`) for order & phrase-grouping discrimination. */
+  content?: string;
+  octonion?: ArrayLike<number>;
 }
 
 export interface RecallResultLike<TTrace extends TraceLike = TraceLike> {
@@ -201,6 +210,8 @@ export interface SerializedTraceData {
   smfMax?: number;
   /** P11: grade-evidence utility extra, restored so usefulness survives. */
   utilityExtra?: number;
+  /** Phase 11B: Optional 8D unit Octonion composition vector (`O_1`, 8 floats). */
+  octonion?: number[];
 }
 
 /** The surface SemanticObserver and the teacher depend on. */
@@ -353,6 +364,17 @@ export interface CompactMemoryBankOptions {
    * default phaseTerm mode (COMPACT_DEFAULTS.phaseTerm).
    */
   coRotatingPhases?: boolean;
+  /**
+   * Phase 11B: Weight of the 8D unit Octonion Born-rule order & phrase-grouping
+   * composition term (`cos^4(theta/2)` on `S^7`, default `0` so legacy control
+   * benches remain bit-identical until enabled).
+   */
+  octonionWeight?: number;
+  /**
+   * Phase 11B: Optional Hilbert-Polya prime-IDF exponent `alpha >= 0` weighting
+   * prime overlap by `w(p) = ln(p) / p^alpha` (`undefined` = unweighted control).
+   */
+  hilbertPolyaAlpha?: number;
 }
 
 const COMPACT_DEFAULTS: Required<CompactMemoryBankOptions> = {
@@ -387,7 +409,9 @@ const COMPACT_DEFAULTS: Required<CompactMemoryBankOptions> = {
   minLockStrength: 0.7,
   entropyLockThreshold: 0.9,
   centerSketches: false,
-  coRotatingPhases: false
+  coRotatingPhases: false,
+  octonionWeight: 0,
+  hilbertPolyaAlpha: NaN
 };
 
 // ── P11 UTILITY-BASED PRUNING ───────────────────────────────────────────────
@@ -557,6 +581,9 @@ export class CompactMemoryBank implements MemoryBank {
   private slotPhaseAmps: Array<Float64Array | null> = new Array(256).fill(null);
   private slotPhaseFreqs: Array<Float64Array | null> = new Array(256).fill(null);
   private slotHasNonStdPrime = new Uint8Array(256);
+  /** Phase 11B: Contiguous stride-8 `Float32Array` (`32 B/slot`) for 8D unit Octonions. */
+  private flatOctonions = new Float32Array(256 * 8);
+  private slotHasOctonion = new Uint8Array(256);
   /** Integer-slot inverted postings: prime -> active slot indices (O(1) swap-remove). */
   private readonly primeSlots = new Map<number, number[]>();
   private readonly primeSlotPos = new Map<number, Map<number, number>>();
@@ -662,6 +689,7 @@ export class CompactMemoryBank implements MemoryBank {
       phaseFrequencies?: readonly number[];
       importance?: number;
       metadata?: Record<string, unknown>;
+      octonion?: ArrayLike<number>;
     } = {}
   ): CompactTrace {
     const primeList = Array.from(primes);
@@ -703,6 +731,13 @@ export class CompactMemoryBank implements MemoryBank {
       }
     }
 
+    const octVec =
+      options.octonion !== undefined && options.octonion.length === 8
+        ? Float32Array.from(options.octonion)
+        : this.config.octonionWeight > 0 && content.trim().length > 0
+          ? Float32Array.from(composeOctonionPhrase(content))
+          : undefined;
+
     const now = Date.now();
     const trace: CompactTrace = {
       id: randomUUID(),
@@ -722,7 +757,8 @@ export class CompactMemoryBank implements MemoryBank {
       importance: clampRange(options.importance ?? 0.5, 0, 1),
       consolidated: false,
       smfEntropy: smf.normalizedEntropy(),
-      metadata: options.metadata ? { ...options.metadata } : {}
+      metadata: options.metadata ? { ...options.metadata } : {},
+      ...(octVec !== undefined ? { octonion: octVec } : {})
     };
 
     this.traces.set(trace.id, trace);
@@ -1054,7 +1090,44 @@ export class CompactMemoryBank implements MemoryBank {
     const smfW = useSmf ? this.config.smfWeight * smfGate : 0;
     const ovW = useOverlap ? this.config.overlapWeight : 0;
     const phW = phaseTermUsable ? this.config.phaseWeight : 0;
-    const weightTotal = smfW + ovW + phW;
+    const cueOct =
+      this.config.octonionWeight > 0
+        ? query.octonion !== undefined && query.octonion.length === 8
+          ? query.octonion
+          : query.content !== undefined && query.content.trim().length > 0
+            ? composeOctonionPhrase(query.content)
+            : null
+        : null;
+    let hasCueOct = false;
+    let qOct0 = 0, qOct1 = 0, qOct2 = 0, qOct3 = 0, qOct4 = 0, qOct5 = 0, qOct6 = 0, qOct7 = 0;
+    if (cueOct !== null) {
+      const nSq =
+        cueOct[0] * cueOct[0] + cueOct[1] * cueOct[1] + cueOct[2] * cueOct[2] + cueOct[3] * cueOct[3] +
+        cueOct[4] * cueOct[4] + cueOct[5] * cueOct[5] + cueOct[6] * cueOct[6] + cueOct[7] * cueOct[7];
+      if (nSq > 1e-24) {
+        const inv = 1 / Math.sqrt(nSq);
+        qOct0 = cueOct[0] * inv; qOct1 = cueOct[1] * inv; qOct2 = cueOct[2] * inv; qOct3 = cueOct[3] * inv;
+        qOct4 = cueOct[4] * inv; qOct5 = cueOct[5] * inv; qOct6 = cueOct[6] * inv; qOct7 = cueOct[7] * inv;
+        hasCueOct = true;
+      }
+    }
+    const octW = hasCueOct ? this.config.octonionWeight : 0;
+    const weightTotal = smfW + ovW + phW + octW;
+    const useHpWeights = Number.isFinite(this.config.hilbertPolyaAlpha);
+    let cueHpNorm = 0;
+    let cueHpByRank: Float64Array | null = null;
+    if (useOverlap && useHpWeights) {
+      cueHpByRank = new Float64Array(256);
+      let sumSq = 0;
+      for (let i = 0; i < cue.uniquePrimes.length; i += 1) {
+        const p = cue.uniquePrimes[i];
+        const w = hilbertPolyaPrimeWeight(p, this.config.hilbertPolyaAlpha);
+        sumSq += w * w;
+        const r = PRIME_TO_BIT_INDEX.get(p);
+        if (r !== undefined) cueHpByRank[r] = w;
+      }
+      cueHpNorm = Math.sqrt(sumSq);
+    }
 
     const sketchMean = this.currentMean();
     const centeredCue =
@@ -1097,44 +1170,79 @@ export class CompactMemoryBank implements MemoryBank {
       if (useOverlap) {
         const tNorm = slotNorm[slot];
         if (tNorm > 0) {
-          let dot = 0;
-          const inlineLen = inlineNzCount[slot];
-          if (inlineLen <= 8) {
-            const base8 = slot << 3;
-            for (let k = 0; k < inlineLen; k += 1) {
-              if (cueRankEpoch[flatRanks8[base8 + k]] === epoch) {
-                dot += flatAmps8[base8 + k];
+          if (cueHpByRank !== null && cueHpNorm > 0) {
+            let hpDot = 0;
+            let tHpNormSq = 0;
+            const inlineLen = inlineNzCount[slot];
+            if (inlineLen <= 8) {
+              const base8 = slot << 3;
+              for (let k = 0; k < inlineLen; k += 1) {
+                const r = flatRanks8[base8 + k];
+                const a = flatAmps8[base8 + k];
+                const p = this.slotTraces[slot]!.primes[k] ?? 2;
+                const tw = a * hilbertPolyaPrimeWeight(p, this.config.hilbertPolyaAlpha);
+                tHpNormSq += tw * tw;
+                if (cueRankEpoch[r] === epoch) hpDot += tw * cueHpByRank[r];
+              }
+            } else {
+              const nzRanks = this.slotNzRanks[slot]!;
+              const nzPrimes = this.slotNzPrimes[slot]!;
+              const nzAmps = this.slotNzAmps[slot]!;
+              for (let k = 0; k < nzRanks.length; k += 1) {
+                const r = nzRanks[k];
+                const p = nzPrimes[k];
+                const tw = nzAmps[k] * hilbertPolyaPrimeWeight(p, this.config.hilbertPolyaAlpha);
+                tHpNormSq += tw * tw;
+                if (r >= 0 && cueRankEpoch[r] === epoch) {
+                  hpDot += tw * cueHpByRank[r];
+                } else if (r < 0 && cue.nonStdSet !== null && cue.nonStdSet.has(p)) {
+                  hpDot += tw * hilbertPolyaPrimeWeight(p, this.config.hilbertPolyaAlpha);
+                }
               }
             }
+            const denom = cueHpNorm * Math.sqrt(tHpNormSq);
+            const ov = denom > 0 ? hpDot / denom : 0;
+            overlapScore = ov > 1 ? 1 : ov;
           } else {
-            const nzRanks = this.slotNzRanks[slot]!;
-            const nzAmps = this.slotNzAmps[slot]!;
-            if (cueNoNonStd && this.slotHasNonStdPrime[slot] === 0) {
-              for (let k = 0; k < nzRanks.length; k += 1) {
-                if (cueRankEpoch[nzRanks[k]] === epoch) {
-                  dot += nzAmps[k];
+            let dot = 0;
+            const inlineLen = inlineNzCount[slot];
+            if (inlineLen <= 8) {
+              const base8 = slot << 3;
+              for (let k = 0; k < inlineLen; k += 1) {
+                if (cueRankEpoch[flatRanks8[base8 + k]] === epoch) {
+                  dot += flatAmps8[base8 + k];
                 }
               }
             } else {
-              const nzPrimes = this.slotNzPrimes[slot]!;
-              for (let k = 0; k < nzRanks.length; k += 1) {
-                const r = nzRanks[k];
-                if (r >= 0) {
-                  if (cueRankEpoch[r] === epoch) dot += nzAmps[k];
-                } else if (cue.nonStdSet !== null && cue.nonStdSet.has(nzPrimes[k])) {
-                  dot += nzAmps[k];
+              const nzRanks = this.slotNzRanks[slot]!;
+              const nzAmps = this.slotNzAmps[slot]!;
+              if (cueNoNonStd && this.slotHasNonStdPrime[slot] === 0) {
+                for (let k = 0; k < nzRanks.length; k += 1) {
+                  if (cueRankEpoch[nzRanks[k]] === epoch) {
+                    dot += nzAmps[k];
+                  }
+                }
+              } else {
+                const nzPrimes = this.slotNzPrimes[slot]!;
+                for (let k = 0; k < nzRanks.length; k += 1) {
+                  const r = nzRanks[k];
+                  if (r >= 0) {
+                    if (cueRankEpoch[r] === epoch) dot += nzAmps[k];
+                  } else if (cue.nonStdSet !== null && cue.nonStdSet.has(nzPrimes[k])) {
+                    dot += nzAmps[k];
+                  }
                 }
               }
             }
+            const ov = dot / (sqrtCueCount * tNorm);
+            overlapScore = ov > 1 ? 1 : ov;
           }
-          const ov = dot / (sqrtCueCount * tNorm);
-          overlapScore = ov > 1 ? 1 : ov;
         }
       }
 
-      // Exact branch-and-bound prune BEFORE 128-float SMF dot product (smfScore <= 1 always):
+      // Exact branch-and-bound prune BEFORE 128-float SMF dot product (smfScore <= 1, octScore <= 1):
       if (useTopK && phW === 0 && topCount === kCap && weightTotal > 0) {
-        if ((smfW + ovW * overlapScore) * invWeightTotal + 1e-12 <= minTopScore) continue;
+        if ((smfW + octW + ovW * overlapScore) * invWeightTotal + 1e-12 <= minTopScore) continue;
       }
 
       // 2. SMF Cosine Score (contiguous stride-128 Float64Array fast path)
@@ -1157,9 +1265,30 @@ export class CompactMemoryBank implements MemoryBank {
       }
 
       // Early upper-bound skip in top-K mode when phaseTerm is off (`phW === 0`):
-      if (useTopK && phW === 0 && topCount === kCap) {
-        const fastScore = weightTotal !== 0 ? (smfW * smfScore + ovW * overlapScore) * invWeightTotal : 0;
-        if (fastScore + 1e-12 <= minTopScore) continue;
+      if (useTopK && phW === 0 && topCount === kCap && weightTotal > 0) {
+        const fastUpper = (smfW * smfScore + ovW * overlapScore + octW) * invWeightTotal;
+        if (fastUpper + 1e-12 <= minTopScore) continue;
+      }
+
+      // 2b. Phase 11B: 8D Unit Octonion Born-Rule Order & Constituency Score (`cos^4(theta/2)`)
+      // Both `qOct0..7` and `flatOctonions[slot*8..+7]` are pre-normalized to unit length on `S^7`.
+      let octScore = 0;
+      if (octW > 0 && this.slotHasOctonion[slot] === 1) {
+        const octBase = slot << 3;
+        const flatOct = this.flatOctonions;
+        let oCos =
+          qOct0 * flatOct[octBase] +
+          qOct1 * flatOct[octBase + 1] +
+          qOct2 * flatOct[octBase + 2] +
+          qOct3 * flatOct[octBase + 3] +
+          qOct4 * flatOct[octBase + 4] +
+          qOct5 * flatOct[octBase + 5] +
+          qOct6 * flatOct[octBase + 6] +
+          qOct7 * flatOct[octBase + 7];
+        if (oCos > 1) oCos = 1;
+        else if (oCos < -1) oCos = -1;
+        const half = 0.5 * (1 + oCos);
+        octScore = half * half;
       }
 
       // 3. Phase Order Parameter (holographicScore) over precomputed sparse arrays
@@ -1232,7 +1361,7 @@ export class CompactMemoryBank implements MemoryBank {
         }
       }
 
-      const weighted = smfW * smfScore + ovW * overlapScore + phW * phaseScore;
+      const weighted = smfW * smfScore + ovW * overlapScore + phW * phaseScore + octW * octScore;
       const finalScore = requireFinite(safeDivide(weighted, weightTotal, 0), 'compact-recall.score');
 
       if (useTopK) {
@@ -1405,7 +1534,8 @@ export class CompactMemoryBank implements MemoryBank {
       bank: 'compact',
       smfEncoding: 'q8',
       smfMax: maxAbs,
-      utilityExtra: this.utilityExtras.get(trace.id) ?? undefined
+      utilityExtra: this.utilityExtras.get(trace.id) ?? undefined,
+      ...(trace.octonion !== undefined ? { octonion: Array.from(trace.octonion) } : {})
     };
   }
 
@@ -1417,7 +1547,7 @@ export class CompactMemoryBank implements MemoryBank {
       createdAt?: number; lastAccessAt?: number;
       accessCount?: number; strength?: number; importance?: number;
       consolidated?: boolean; smfEntropy?: number; metadata?: Record<string, unknown>;
-      smfEncoding?: 'q8'; smfMax?: number; utilityExtra?: number;
+      smfEncoding?: 'q8'; smfMax?: number; utilityExtra?: number; octonion?: number[];
     } | null;
     if (snapshot === null || typeof snapshot !== 'object' || typeof snapshot.id !== 'string') return null;
     if (this.traces.has(snapshot.id)) return null;
@@ -1479,7 +1609,12 @@ export class CompactMemoryBank implements MemoryBank {
       importance: clampRange(Number.isFinite(snapshot.importance) ? snapshot.importance! : 0.5, 0, 1),
       consolidated: snapshot.consolidated ?? false,
       smfEntropy: Number.isFinite(snapshot.smfEntropy) ? snapshot.smfEntropy! : 0,
-      metadata: snapshot.metadata ? { ...snapshot.metadata } : {}
+      metadata: snapshot.metadata ? { ...snapshot.metadata } : {},
+      ...(Array.isArray(snapshot.octonion) && snapshot.octonion.length === 8
+        ? { octonion: Float32Array.from(snapshot.octonion) }
+        : this.config.octonionWeight > 0 && (snapshot.content ?? '').trim().length > 0
+          ? { octonion: Float32Array.from(composeOctonionPhrase(snapshot.content ?? '')) }
+          : {})
     };
     this.traces.set(trace.id, trace);
     this.noteSketch(trace.smf, 1);
@@ -1510,6 +1645,8 @@ export class CompactMemoryBank implements MemoryBank {
     this.slotUnitSmf.fill(null);
     this.flatUnitSmf128.fill(0);
     this.slotHasUnit128.fill(0);
+    this.flatOctonions.fill(0);
+    this.slotHasOctonion.fill(0);
     this.slotPhaseRanks.fill(null);
     this.slotPhasePrimes.fill(null);
     this.slotPhases.fill(null);
@@ -1651,6 +1788,14 @@ export class CompactMemoryBank implements MemoryBank {
       has128.set(this.slotHasUnit128);
       this.slotHasUnit128 = has128;
 
+      const flatOct = new Float32Array(nextCap * 8);
+      flatOct.set(this.flatOctonions);
+      this.flatOctonions = flatOct;
+
+      const hasOct = new Uint8Array(nextCap);
+      hasOct.set(this.slotHasOctonion);
+      this.slotHasOctonion = hasOct;
+
       const growArr = <T>(arr: Array<T | null>): void => {
         arr.length = nextCap;
         arr.fill(null, this.slotCapacity, nextCap);
@@ -1684,6 +1829,22 @@ export class CompactMemoryBank implements MemoryBank {
       this.slotHasUnit128[slot] = 1;
     } else {
       this.slotHasUnit128[slot] = 0;
+    }
+    if (trace.octonion !== undefined && trace.octonion.length === 8) {
+      const oct = trace.octonion;
+      const nSq =
+        oct[0] * oct[0] + oct[1] * oct[1] + oct[2] * oct[2] + oct[3] * oct[3] +
+        oct[4] * oct[4] + oct[5] * oct[5] + oct[6] * oct[6] + oct[7] * oct[7];
+      if (nSq > 1e-24) {
+        const inv = 1 / Math.sqrt(nSq);
+        const octBase = slot << 3;
+        for (let k = 0; k < 8; k += 1) this.flatOctonions[octBase + k] = oct[k] * inv;
+        this.slotHasOctonion[slot] = 1;
+      } else {
+        this.slotHasOctonion[slot] = 0;
+      }
+    } else {
+      this.slotHasOctonion[slot] = 0;
     }
 
     let normSq = 0;
@@ -1868,6 +2029,7 @@ export class CompactMemoryBank implements MemoryBank {
       this.slotNzAmps[slot] = null;
       this.slotUnitSmf[slot] = null;
       this.slotHasUnit128[slot] = 0;
+      this.slotHasOctonion[slot] = 0;
       this.slotPhaseRanks[slot] = null;
       this.slotPhasePrimes[slot] = null;
       this.slotPhases[slot] = null;
@@ -1992,5 +2154,77 @@ export class CompactMemoryBank implements MemoryBank {
   private pruneToCapacity(): void {
     if (this.traces.size <= this.config.capacity) return;
     this.prune();
+  }
+
+  /**
+   * Phase 13B: Fast O(candidates) single-trace peak prime-cooccurrence score in `[0, 1]`
+   * for `KerrBeckmannRouter` shard routing. Filters quiescent cue oscillators via
+   * `amplitudes[i] >= indexThreshold` so 256-oscillator dense cues only route on excited primes.
+   */
+  bestTracePrimeOverlap(primes?: readonly number[], amplitudes?: readonly number[]): number {
+    if (primes === undefined || primes.length === 0 || this.traces.size === 0) return 0;
+    const threshold = this.config.indexThreshold;
+    let activePrimes: number[];
+    if (amplitudes !== undefined && amplitudes.length > 0) {
+      activePrimes = [];
+      for (let i = 0; i < primes.length; i += 1) {
+        const a = amplitudes[i];
+        if (a !== undefined && Number.isFinite(a) && a >= threshold) {
+          activePrimes.push(primes[i]);
+        }
+      }
+      if (activePrimes.length === 0) return 0;
+    } else {
+      activePrimes = primes as number[];
+    }
+
+    const epoch = this.advanceQueryEpoch();
+    const cue = this.prepareCuePrimes(activePrimes, epoch);
+    const cueCount = cue.uniquePrimes.length;
+    if (cueCount === 0) return 0;
+    const sqrtCue = Math.sqrt(cueCount);
+    const candCount = this.candidateSlotsFor(cue, epoch);
+    const cSlots = this.candidateScratch;
+    const inlineCnt = this.slotInlineNzCount;
+    const flatRanks8 = this.flatNzRanks8;
+    const flatAmps8 = this.flatNzAmps8;
+    const slotNorm = this.slotNorm;
+    const cueRankEp = this.cueRankEpoch;
+    let best = 0;
+
+    for (let c = 0; c < candCount; c += 1) {
+      const slot = cSlots[c];
+      const tNorm = slotNorm[slot];
+      if (tNorm <= 0) continue;
+      let dot = 0;
+      const inLen = inlineCnt[slot];
+      if (inLen <= 8) {
+        const base8 = slot << 3;
+        for (let k = 0; k < inLen; k += 1) {
+          if (cueRankEp[flatRanks8[base8 + k]] === epoch) {
+            dot += flatAmps8[base8 + k];
+          }
+        }
+      } else {
+        const nzRanks = this.slotNzRanks[slot]!;
+        const nzAmps = this.slotNzAmps[slot]!;
+        const nzPrimes = this.slotNzPrimes[slot];
+        for (let k = 0; k < nzRanks.length; k += 1) {
+          const r = nzRanks[k];
+          if (r >= 0) {
+            if (cueRankEp[r] === epoch) dot += nzAmps[k];
+          } else if (cue.nonStdSet !== null && nzPrimes !== null && cue.nonStdSet.has(nzPrimes[k])) {
+            dot += nzAmps[k];
+          }
+        }
+      }
+      const ov = dot / (sqrtCue * tNorm);
+      const clamped = ov > 1 ? 1 : ov;
+      if (clamped > best) {
+        best = clamped;
+        if (best >= 0.999999) return 1;
+      }
+    }
+    return best;
   }
 }

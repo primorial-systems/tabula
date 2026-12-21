@@ -25,6 +25,7 @@ import { tSym, tVar, termBits, termToString, type Term } from './terms';
 import { reduce } from './engine';
 import { RuleStore, type RewriteRule, type RuleSchema } from './types';
 import { natFromDecimal } from './peano';
+import { induceZipperAlgebraicRule } from './zipperEnumerator';
 
 export interface InductionInstance {
   args: Term[];
@@ -42,7 +43,7 @@ export interface InduceRuleSetOptions {
   minHits?: number;
   /** Fuel budget for the candidate simulations. */
   fuel?: number;
-  schema?: 'structural' | 'measure' | 'accessor' | 'search' | 'scalar' | 'auto';
+  schema?: 'structural' | 'measure' | 'accessor' | 'search' | 'scalar' | 'zipper' | 'auto';
 }
 
 export const INDUCTION_FUEL = 5_000;
@@ -381,13 +382,17 @@ export function induceRuleSet(
     const measure = induceMeasure(store, name, train, options, fuel);
     if (measure !== null && (schema === 'measure' || schema === 'auto')) return measure;
   }
-  if (schema === 'search' || schema === 'auto') {
-    const search = induceSearch(store, name, train, options, fuel);
-    if (search !== null && (schema === 'search' || schema === 'auto')) return search;
-  }
   if (schema === 'scalar' || schema === 'auto') {
     const scalar = induceScalar(store, name, train, options, fuel);
     if (scalar !== null && (schema === 'scalar' || schema === 'auto')) return scalar;
+  }
+  if (schema === 'zipper' || schema === 'auto') {
+    const zipper = induceZipperAlgebraicRule(store, name, train, options, fuel);
+    if (zipper !== null) return zipper;
+  }
+  if (schema === 'search' || schema === 'auto') {
+    const search = induceSearch(store, name, train, options, fuel);
+    if (search !== null && (schema === 'search' || schema === 'auto')) return search;
   }
   return null;
 }

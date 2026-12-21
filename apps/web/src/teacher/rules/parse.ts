@@ -406,7 +406,7 @@ export function parseRewritePrompt(prompt: string, world?: StoryWorld): ParsedRe
   // two same-subject quantities joined by "and" → add) and lifts the two
   // numbers in order. Gated OFF unless it clears its held-out bar.
   if (GENERAL_STORY_PARSER_ENABLED) {
-    const story = parseGeneralStory(text);
+    const story = parseGeneralStory(text, world);
     if (story !== null) {
       const drillName = story.kind === 'add' ? 'word-problem-add' : 'word-problem-mul';
       const term = termFor(drillName, [story.a, story.b]);
@@ -471,7 +471,16 @@ function askedNoun(question: string): string | null {
   return question.match(/\bhow (?:many|much)\s+([a-z]+)/)?.[1]?.replace(/s$/, '') ?? null;
 }
 
-export function parseGeneralStory(text: string): GeneralStory | null {
+/** Anatomical / mechanical sub-part nouns that require a per-entity part
+ *  multiplier rather than summing two distinct entity counts (`35 elephants +
+ *  48 tigers != 83 legs`; `22 bicycles + 3 cars != 25 wheels`). */
+const PART_COUNT_NOUNS: ReadonlySet<string> = new Set([
+  'leg', 'wheel', 'wing', 'foot', 'feet', 'paw', 'claw', 'horn', 'tail',
+  'eye', 'ear', 'toe', 'finger', 'arm', 'hand', 'head', 'fin', 'tentacle',
+  'antenna', 'petal', 'leaf', 'leaves', 'branch', 'tire', 'pedal', 'window', 'door'
+]);
+
+export function parseGeneralStory(text: string, world?: StoryWorld): GeneralStory | null {
   // The question is the last "how many/much/far" clause; the body is
   // everything before it. Splitting on sentence punctuation is not enough —
   // corpus problems run "If there are 19 houses on a block How many…".
@@ -557,6 +566,17 @@ export function parseGeneralStory(text: string): GeneralStory | null {
   const between = lower.slice((numbers[0].index ?? 0) + numbers[0][0].length, secondAt);
   const secondTail = lower.slice(secondAt + numbers[1][0].length).trimStart();
   if (!/\b(and|then|more|also|another)\b/.test(between) && !/^(more|other|additional|extra)\b/.test(secondTail)) return null;
+  if (asked !== null && ((nounA !== null && asked !== nounA) || (nounB !== null && asked !== nounB))) {
+    // Reject cross-kind part counts even when a total cue ("in all") is present.
+    if (PART_COUNT_NOUNS.has(asked)) return null;
+    if (
+      world !== undefined &&
+      ((nounA !== null && world.hasPart?.(nounA, asked) === true) ||
+        (nounB !== null && world.hasPart?.(nounB, asked) === true))
+    ) {
+      return null;
+    }
+  }
   if (nounA !== null && nounB !== null && nounA !== nounB) {
     const totalCue = /\b(in all|altogether|all together|in total|total|combined|together)\b/.test(questionLower);
     if (!totalCue && asked !== null && (asked === nounA || asked === nounB)) return null;

@@ -28,11 +28,12 @@ const MAGIC_B2 = 0x42; // 'B'
 const FRAME_RAW_JSON = 0x00;
 const FRAME_DEFLATE_JSON = 0x01;
 const FRAME_SPARSE_TRACE_LOSSLESS = 0x02;
+const FRAME_LEAN_V2_TRACE = 0x03;
 const FRAME_SPARSE_TRACE_Q4 = 0x04;
 
 const DEFLATE_MIN_BYTES = 96;
 
-// Flag bits in TAB2 / TAB4 uint16 header (bytes 4..5)
+// Flag bits in TAB2 / TAB3 / TAB4 uint16 header (bytes 4..5)
 const FLAG_STD_BASIS = 1 << 0;
 const FLAG_SMF_Q8_INT8 = 1 << 1;
 const FLAG_HAS_PHASE_PRIMES = 1 << 2;
@@ -45,8 +46,9 @@ const FLAG_HAS_SMF_MAX = 1 << 8;
 const FLAG_HAS_UTILITY_EXTRA = 1 << 9;
 const FLAG_CONSOLIDATED = 1 << 10;
 const FLAG_TAIL_DEFLATED = 1 << 11;
+const FLAG_HAS_OCTONION = 1 << 12;
 
-export type TraceBinaryEncodingMode = 'lossless' | 'q4';
+export type TraceBinaryEncodingMode = 'lossless' | 'lean-v2' | 'q4';
 
 /** First 512 primes, computed once so standard 64- or 256-prime bases take 0 bytes. */
 const FIRST_512_PRIMES: readonly number[] = (() => {
@@ -89,7 +91,8 @@ const KNOWN_TRACE_KEYS = new Set<string>([
   'bank',
   'smfEncoding',
   'smfMax',
-  'utilityExtra'
+  'utilityExtra',
+  'octonion'
 ]);
 
 function isFiniteNumber(n: unknown): n is number {
@@ -303,6 +306,123 @@ export function encodeTraceBlob(
   if (hasStoredSimTime && !isFiniteNumber(trace.storedSimTime)) return encodeJsonBlob(trace);
   if (hasSmfMax && !isFiniteNumber(trace.smfMax)) return encodeJsonBlob(trace);
   if (hasUtilityExtra && !isFiniteNumber(trace.utilityExtra)) return encodeJsonBlob(trace);
+  const hasOctonion = trace.octonion !== undefined;
+  if (
+    hasOctonion &&
+    (!Array.isArray(trace.octonion) || trace.octonion.length !== 8 || !isFiniteFloatList(trace.octonion))
+  ) {
+    return encodeJsonBlob(trace);
+  }
+
+  // Phase 10A: Lean v2 binary codec (`TAB3`) — strips unused 112-dim random
+  // sketch tail down to 16-D functional SMF (`16 B q8` + `float32` scale),
+  // stores sparse active amplitudes in `float32` (`6 B` per non-zero prime),
+  // and optionally packs the 8D unit Octonion (`32 B` `float32`).
+  if (mode === 'lean-v2') {
+    const stdBasisV2 = isStandardPrimePrefix(trace.primes);
+    const nzIdx: number[] = [];
+    for (let i = 0; i < trace.amplitudes.length; i += 1) {
+      if (trace.amplitudes[i] !== 0) nzIdx.push(i);
+    }
+    const floatSmf =
+      trace.smfEncoding === 'q8'
+        ? SedenionMemoryField.fromCompact(trace.smf, trace.smfMax ?? 0)
+        : trace.smf;
+    const smfActiveLen = Math.min(16, floatSmf.length);
+    let maxAbs16 = 0;
+    for (let i = 0; i < smfActiveLen; i += 1) {
+      const a = Math.abs(floatSmf[i]);
+      if (a > maxAbs16) maxAbs16 = a;
+    }
+    const invScale16 = maxAbs16 > 0 ? 127 / maxAbs16 : 0;
+
+    const tailObjV2: TraceTailEnvelope = {
+      i: trace.id,
+      c: trace.content,
+      m: trace.metadata,
+      ...(hasBank ? { b: trace.bank } : {})
+    };
+    const tailUtf8V2 = Buffer.from(JSON.stringify(tailObjV2), 'utf8');
+    const tailDeflatedV2 = tailUtf8V2.byteLength >= DEFLATE_MIN_BYTES;
+    const tailBytesV2 = tailDeflatedV2 ? deflateRawSync(tailUtf8V2, { level: 1 }) : tailUtf8V2;
+
+    let flagsV2 = 0;
+    if (stdBasisV2) flagsV2 |= FLAG_STD_BASIS;
+    if (hasUtilityExtra) flagsV2 |= FLAG_HAS_UTILITY_EXTRA;
+    if (trace.consolidated) flagsV2 |= FLAG_CONSOLIDATED;
+    if (tailDeflatedV2) flagsV2 |= FLAG_TAIL_DEFLATED;
+    if (hasBank) flagsV2 |= FLAG_HAS_BANK;
+    if (hasOctonion) flagsV2 |= FLAG_HAS_OCTONION;
+
+    const totalV2 =
+      14 + // header (magic4 + flags2 + primes2 + amps2 + nz2 + origSmfLen2)
+      16 + // createdAt(f64) + lastAccessAt(f64)
+      16 + // accessCount(u32) + strength(f32) + importance(f32) + smfEntropy(f32)
+      (hasUtilityExtra ? 4 : 0) +
+      (stdBasisV2 ? 0 : trace.primes.length * 4) +
+      nzIdx.length * 6 + // uint16 idx + float32 amp
+      (4 + smfActiveLen) + // float32 scale + up to 16 int8 components
+      (hasOctonion ? 32 : 0) + // 8 x float32
+      tailBytesV2.byteLength;
+
+    const bufV2 = new ArrayBuffer(totalV2);
+    const u8V2 = new Uint8Array(bufV2);
+    const viewV2 = new DataView(bufV2);
+    u8V2[0] = MAGIC_B0;
+    u8V2[1] = MAGIC_B1;
+    u8V2[2] = MAGIC_B2;
+    u8V2[3] = FRAME_LEAN_V2_TRACE;
+    viewV2.setUint16(4, flagsV2, true);
+    viewV2.setUint16(6, trace.primes.length, true);
+    viewV2.setUint16(8, trace.amplitudes.length, true);
+    viewV2.setUint16(10, nzIdx.length, true);
+    viewV2.setUint16(12, trace.smf.length, true);
+
+    let off = 14;
+    viewV2.setFloat64(off, trace.createdAt, true);
+    off += 8;
+    viewV2.setFloat64(off, trace.lastAccessAt, true);
+    off += 8;
+    viewV2.setUint32(off, Math.max(0, Math.trunc(trace.accessCount)), true);
+    off += 4;
+    viewV2.setFloat32(off, trace.strength, true);
+    off += 4;
+    viewV2.setFloat32(off, trace.importance, true);
+    off += 4;
+    viewV2.setFloat32(off, trace.smfEntropy, true);
+    off += 4;
+    if (hasUtilityExtra) {
+      viewV2.setFloat32(off, trace.utilityExtra!, true);
+      off += 4;
+    }
+    if (!stdBasisV2) {
+      for (let i = 0; i < trace.primes.length; i += 1) {
+        viewV2.setUint32(off, trace.primes[i], true);
+        off += 4;
+      }
+    }
+    for (let i = 0; i < nzIdx.length; i += 1) {
+      const idx = nzIdx[i];
+      viewV2.setUint16(off, idx, true);
+      viewV2.setFloat32(off + 2, trace.amplitudes[idx], true);
+      off += 6;
+    }
+    viewV2.setFloat32(off, maxAbs16, true);
+    off += 4;
+    for (let i = 0; i < smfActiveLen; i += 1) {
+      const q = maxAbs16 > 0 ? Math.max(-127, Math.min(127, Math.round(floatSmf[i] * invScale16))) : 0;
+      viewV2.setInt8(off, q);
+      off += 1;
+    }
+    if (hasOctonion) {
+      for (let i = 0; i < 8; i += 1) {
+        viewV2.setFloat32(off, trace.octonion![i], true);
+        off += 4;
+      }
+    }
+    u8V2.set(tailBytesV2, off);
+    return u8V2;
+  }
 
   const stdBasis = isStandardPrimePrefix(trace.primes);
   const useQ4 = mode === 'q4' && trace.smf.length > 0;
@@ -338,6 +458,7 @@ export function encodeTraceBlob(
   if (hasUtilityExtra) flags |= FLAG_HAS_UTILITY_EXTRA;
   if (trace.consolidated) flags |= FLAG_CONSOLIDATED;
   if (tailDeflated) flags |= FLAG_TAIL_DEFLATED;
+  if (hasOctonion) flags |= FLAG_HAS_OCTONION;
 
   const scalarCount =
     6 +
@@ -375,6 +496,7 @@ export function encodeTraceBlob(
     phasePrimesByteLen +
     phasesByteLen +
     phaseFreqsByteLen +
+    (hasOctonion ? 32 : 0) +
     tailBytes.byteLength;
 
   const buf = new ArrayBuffer(totalBytes);
@@ -475,6 +597,13 @@ export function encodeTraceBlob(
     }
   }
 
+  if (hasOctonion) {
+    for (let i = 0; i < 8; i += 1) {
+      view.setFloat32(offset, trace.octonion![i], true);
+      offset += 4;
+    }
+  }
+
   u8.set(tailBytes, offset);
   return u8;
 }
@@ -493,9 +622,95 @@ export function decodeTraceBlob(raw: string | Uint8Array): SerializedTrace {
     raw[0] !== MAGIC_B0 ||
     raw[1] !== MAGIC_B1 ||
     raw[2] !== MAGIC_B2 ||
-    (raw[3] !== FRAME_SPARSE_TRACE_LOSSLESS && raw[3] !== FRAME_SPARSE_TRACE_Q4)
+    (raw[3] !== FRAME_SPARSE_TRACE_LOSSLESS &&
+      raw[3] !== FRAME_SPARSE_TRACE_Q4 &&
+      raw[3] !== FRAME_LEAN_V2_TRACE)
   ) {
     return decodeJsonBlob<SerializedTrace>(raw);
+  }
+
+  if (raw[3] === FRAME_LEAN_V2_TRACE) {
+    const viewV2 = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+    const flagsV2 = viewV2.getUint16(4, true);
+    const primeCountV2 = viewV2.getUint16(6, true);
+    const ampCountV2 = viewV2.getUint16(8, true);
+    const nzCountV2 = viewV2.getUint16(10, true);
+    const origSmfLen = viewV2.getUint16(12, true);
+    let off = 14;
+    const createdAt = viewV2.getFloat64(off, true);
+    off += 8;
+    const lastAccessAt = viewV2.getFloat64(off, true);
+    off += 8;
+    const accessCount = viewV2.getUint32(off, true);
+    off += 4;
+    const strength = viewV2.getFloat32(off, true);
+    off += 4;
+    const importance = viewV2.getFloat32(off, true);
+    off += 4;
+    const smfEntropy = viewV2.getFloat32(off, true);
+    off += 4;
+    const utilityExtra = (flagsV2 & FLAG_HAS_UTILITY_EXTRA) !== 0 ? viewV2.getFloat32(off, true) : undefined;
+    if (utilityExtra !== undefined) off += 4;
+
+    let primes: number[];
+    if ((flagsV2 & FLAG_STD_BASIS) !== 0) {
+      primes = FIRST_512_PRIMES.slice(0, primeCountV2);
+    } else {
+      primes = new Array<number>(primeCountV2);
+      for (let i = 0; i < primeCountV2; i += 1) {
+        primes[i] = viewV2.getUint32(off, true);
+        off += 4;
+      }
+    }
+    const amplitudes = new Array<number>(ampCountV2).fill(0);
+    for (let i = 0; i < nzCountV2; i += 1) {
+      const idx = viewV2.getUint16(off, true);
+      const val = viewV2.getFloat32(off + 2, true);
+      off += 6;
+      if (idx < ampCountV2) amplitudes[idx] = val;
+    }
+    const maxAbs16 = viewV2.getFloat32(off, true);
+    off += 4;
+    const smfActiveLen = Math.min(16, origSmfLen);
+    const smf = new Array<number>(origSmfLen).fill(0);
+    for (let i = 0; i < smfActiveLen; i += 1) {
+      const q = viewV2.getInt8(off);
+      off += 1;
+      smf[i] = maxAbs16 > 0 ? (q / 127) * maxAbs16 : 0;
+    }
+    let octonion: number[] | undefined;
+    if ((flagsV2 & FLAG_HAS_OCTONION) !== 0) {
+      octonion = new Array<number>(8);
+      for (let i = 0; i < 8; i += 1) {
+        octonion[i] = viewV2.getFloat32(off, true);
+        off += 4;
+      }
+    }
+    const tailBufV2 = Buffer.from(raw.buffer, raw.byteOffset + off, raw.byteLength - off);
+    const tailJsonV2 =
+      (flagsV2 & FLAG_TAIL_DEFLATED) !== 0
+        ? inflateRawSync(tailBufV2).toString('utf8')
+        : tailBufV2.toString('utf8');
+    const tailV2 = JSON.parse(tailJsonV2) as TraceTailEnvelope;
+    const outV2: SerializedTraceData = {
+      id: tailV2.i,
+      content: tailV2.c,
+      smf,
+      primes,
+      amplitudes,
+      createdAt,
+      lastAccessAt,
+      accessCount,
+      strength,
+      importance,
+      consolidated: (flagsV2 & FLAG_CONSOLIDATED) !== 0,
+      smfEntropy,
+      metadata: tailV2.m,
+      ...((flagsV2 & FLAG_HAS_BANK) !== 0 && tailV2.b !== undefined ? { bank: tailV2.b } : {}),
+      ...(utilityExtra !== undefined ? { utilityExtra } : {}),
+      ...(octonion !== undefined ? { octonion } : {})
+    };
+    return outV2 as SerializedTrace;
   }
 
   const isQ4 = raw[3] === FRAME_SPARSE_TRACE_Q4;
@@ -601,6 +816,15 @@ export function decodeTraceBlob(raw: string | Uint8Array): SerializedTrace {
     }
   }
 
+  let octonion: number[] | undefined;
+  if ((flags & FLAG_HAS_OCTONION) !== 0) {
+    octonion = new Array<number>(8);
+    for (let i = 0; i < 8; i += 1) {
+      octonion[i] = view.getFloat32(offset, true);
+      offset += 4;
+    }
+  }
+
   const tailBuf = Buffer.from(raw.buffer, raw.byteOffset + offset, raw.byteLength - offset);
   const tailJson =
     (flags & FLAG_TAIL_DEFLATED) !== 0
@@ -629,7 +853,8 @@ export function decodeTraceBlob(raw: string | Uint8Array): SerializedTrace {
     ...((flags & FLAG_HAS_BANK) !== 0 && tail.b !== undefined ? { bank: tail.b } : {}),
     ...(!isQ4 && (flags & FLAG_HAS_SMF_ENCODING) !== 0 && tail.e !== undefined ? { smfEncoding: tail.e } : {}),
     ...(smfMax !== undefined ? { smfMax } : {}),
-    ...(utilityExtra !== undefined ? { utilityExtra } : {})
+    ...(utilityExtra !== undefined ? { utilityExtra } : {}),
+    ...(octonion !== undefined ? { octonion } : {})
   };
   return out as SerializedTrace;
 }

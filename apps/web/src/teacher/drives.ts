@@ -129,7 +129,7 @@ export function chooseBehavior(
   weights: BehaviorWeights = {},
   available: ReadonlySet<BehaviorOption> = new Set(ARCHETYPAL_BEHAVIORS),
   rng?: (() => number) | null,
-  temperatureLaw: 'linear' | 'dark-trap' = 'linear'
+  temperatureLaw: 'linear' | 'dark-trap' = 'dark-trap'
 ): BehaviorOption | null {
   const scores: Array<[BehaviorOption, number]> = options.map((option) => {
     if (!available.has(option)) return [option, -Infinity];

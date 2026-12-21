@@ -349,3 +349,170 @@ export function fusionLambda(kernel: TrustKernel, criteria: TrustCriteria): numb
   const teacher = Math.max(kernel.trustLB(JUDGE_LLM, criteria, TRUST_PRIOR), FUSION_TEACHER_FLOOR);
   return student / (student + teacher);
 }
+
+// ═══════════════════════════════════════════════════════════════════════════
+// PHASE 13B — QUANTUM-DARWINISM DECODER-INDEPENDENCE GATE (`v2` Eq. 23)
+//             `NMI(J_k, J_l; Omega_0) <= 0.20`
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** Maximum pairwise Normalized Mutual Information for two judges to count as independent channels (`sentient_observer_v2.pdf` Eq. 23). */
+export const QD_MAX_PAIRWISE_NMI = 0.20;
+
+/**
+ * Pairwise Normalized Mutual Information `NMI(X; Y) = I(X; Y) / max(H(X), H(Y), eps)` in `[0, 1]`
+ * over aligned binary judge verdict histories (`true` = approve/pass, `false` = reject/fail).
+ * Identical or Deterministically Inverted copycat judges yield `NMI = 1.0`.
+ */
+export function binaryVerdictNmi(verdictsA: readonly boolean[], verdictsB: readonly boolean[]): number {
+  const n = Math.min(verdictsA.length, verdictsB.length);
+  if (n < 2) return 0;
+
+  let n00 = 0;
+  let n01 = 0;
+  let n10 = 0;
+  let n11 = 0;
+  for (let i = 0; i < n; i += 1) {
+    const a = verdictsA[i];
+    const b = verdictsB[i];
+    if (a) {
+      if (b) n11 += 1;
+      else n10 += 1;
+    } else if (b) {
+      n01 += 1;
+    } else {
+      n00 += 1;
+    }
+  }
+
+  const p00 = n00 / n;
+  const p01 = n01 / n;
+  const p10 = n10 / n;
+  const p11 = n11 / n;
+  const pa1 = p10 + p11;
+  const pa0 = p00 + p01;
+  const pb1 = p01 + p11;
+  const pb0 = p00 + p10;
+
+  const hBin = (p: number): number => {
+    if (p <= 1e-12 || p >= 1 - 1e-12) return 0;
+    return -p * Math.log2(p) - (1 - p) * Math.log2(1 - p);
+  };
+  const hx = hBin(pa1);
+  const hy = hBin(pb1);
+  const maxH = Math.max(hx, hy);
+  if (maxH <= 1e-12) {
+    // Two constant judges that always emit the identical constant verdict are 100% redundant (`NMI = 1`)
+    return pa1 === pb1 ? 1.0 : 0.0;
+  }
+
+  let mi = 0;
+  const term = (pxy: number, px: number, py: number): void => {
+    if (pxy > 1e-12 && px > 1e-12 && py > 1e-12) {
+      mi += pxy * Math.log2(pxy / (px * py));
+    }
+  };
+  term(p00, pa0, pb0);
+  term(p01, pa0, pb1);
+  term(p10, pa1, pb0);
+  term(p11, pa1, pb1);
+
+  return Math.max(0, Math.min(1, mi / maxH));
+}
+
+export interface QuantumDarwinismAudit {
+  /** Number of raw judges submitted. */
+  readonly rawJudgeCount: number;
+  /** Effective independent decoder channel count `K_eff` after collapsing `NMI > maxPairwiseNmi` clusters. */
+  readonly effectiveChannels: number;
+  /** Partition of judge IDs into correlated equivalence clusters (1 representative vote per cluster). */
+  readonly independentClusters: ReadonlyArray<readonly string[]>;
+  /** Weighted consensus score over deduplicated independent channels in `[0, 1]`. */
+  readonly deduplicatedConsensus: number;
+}
+
+/**
+ * Enforce Quantum-Darwinism decoder independence (`sentient_observer_v2.pdf` Eq. 23):
+ * collapses correlated/duplicate judges (`NMI(J_k, J_l) > maxPairwiseNmi`) into a single
+ * effective channel (`K_eff = 1` for `M` colluding copies!) so surface-echoing judges
+ * cannot out-vote an independent structural/world oracle.
+ */
+export function evaluateQuantumDarwinismJudges(
+  judges: ReadonlyArray<{
+    readonly id: string;
+    readonly history: readonly boolean[];
+    readonly currentVote: number;
+    readonly trustWeight?: number;
+  }>,
+  maxPairwiseNmi = QD_MAX_PAIRWISE_NMI
+): QuantumDarwinismAudit {
+  const m = judges.length;
+  if (m === 0) {
+    return {
+      rawJudgeCount: 0,
+      effectiveChannels: 0,
+      independentClusters: [],
+      deduplicatedConsensus: 0
+    };
+  }
+
+  // Connected-components clustering under `NMI(J_k, J_l) > maxPairwiseNmi`
+  const parent = Array.from({ length: m }, (_, i) => i);
+  const find = (x: number): number => {
+    let cur = x;
+    while (parent[cur] !== cur) {
+      parent[cur] = parent[parent[cur]];
+      cur = parent[cur];
+    }
+    return cur;
+  };
+  const union = (a: number, b: number): void => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
+
+  for (let i = 0; i < m; i += 1) {
+    for (let j = i + 1; j < m; j += 1) {
+      const nmi = binaryVerdictNmi(judges[i].history, judges[j].history);
+      if (nmi > maxPairwiseNmi) {
+        union(i, j);
+      }
+    }
+  }
+
+  const clusterMap = new Map<number, number[]>();
+  for (let i = 0; i < m; i += 1) {
+    const r = find(i);
+    const list = clusterMap.get(r) ?? [];
+    list.push(i);
+    clusterMap.set(r, list);
+  }
+
+  const independentClusters: string[][] = [];
+  let weightedVoteSum = 0;
+  let weightTotal = 0;
+
+  for (const memberIndices of clusterMap.values()) {
+    independentClusters.push(memberIndices.map((idx) => judges[idx].id));
+    // Collapse the entire correlated cluster to ONE effective channel vote (highest-trust representative / mean)
+    let clusterVoteNum = 0;
+    let clusterWeightSum = 0;
+    let maxMemberTrust = 0;
+    for (const idx of memberIndices) {
+      const w = Math.max(1e-6, judges[idx].trustWeight ?? 1.0);
+      clusterVoteNum += w * Math.max(0, Math.min(1, judges[idx].currentVote));
+      clusterWeightSum += w;
+      if (w > maxMemberTrust) maxMemberTrust = w;
+    }
+    const repVote = clusterVoteNum / clusterWeightSum;
+    weightedVoteSum += maxMemberTrust * repVote;
+    weightTotal += maxMemberTrust;
+  }
+
+  return {
+    rawJudgeCount: m,
+    effectiveChannels: independentClusters.length,
+    independentClusters,
+    deduplicatedConsensus: weightTotal > 0 ? weightedVoteSum / weightTotal : 0
+  };
+}
