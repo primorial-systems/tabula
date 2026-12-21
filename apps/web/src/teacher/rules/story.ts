@@ -91,6 +91,13 @@ export interface StoryWorld {
    * parts.
    */
   hasPart?(word: string, part: string): boolean;
+  /**
+   * Quantitative part cardinality (`(word, has-part-count, part) -> k`),
+   * either taught directly ("An elephant has 4 legs") or inherited via `is-a`
+   * ("A beetle is an insect" + "An insect has 6 legs" -> 6). Returns `null`
+   * when unknown so the story engine abstains rather than summing entity counts.
+   */
+  partCountOf?(word: string, part: string): number | null;
 }
 
 export type QuantityRole = 'add' | 'loss' | 'end' | 'per' | 'groups';
@@ -1038,7 +1045,11 @@ export function parseStory(prompt: string, world?: StoryWorld): StoryReading | n
       kinds.length > 0 &&
       !kinds.some((noun) => world.hasPart?.(noun, stem) === true) &&
       kinds.every((noun) => world.isKindOf(noun, stem));
-    if (!covered) return null;
+    const coveredByPartCount =
+      world?.partCountOf !== undefined &&
+      kinds.length > 0 &&
+      kinds.every((noun) => world.partCountOf!(noun, stem) !== null);
+    if (!covered && !coveredByPartCount) return null;
   }
   // "How many bags did she find AFTER MONDAY", "besides the red ones",
   // "other than the first" — a question that names a qualifier in order to
@@ -1458,8 +1469,49 @@ function build(
     if (plain[0].noun !== null && plain[1].noun !== null && !sameNoun(plain[0].noun, plain[1].noun)) return null;
     return { amount: absDiff(amount(plain[0].exact), amount(plain[1].exact)), shape: 'difference' };
   }
-  // -------- narrative over one kind --------
+  // -------- narrative over one kind (or cross-kind part-count composition) --------
   const nouns = new Set(plain.map((q) => (q.noun === null ? null : MONEY_NOUNS.has(q.noun) ? 'money' : q.noun)).filter((n): n is string => n !== null));
+  const askedStem = question.stemNoun;
+  if (
+    world?.partCountOf !== undefined &&
+    askedStem !== null &&
+    nouns.size >= 1 &&
+    ![...nouns].some((n) => sameNoun(n, askedStem)) &&
+    (question.kind === 'total' || question.kind === 'residual') &&
+    unknowns === 0 &&
+    plain.length > 0 &&
+    plain.every((q) => q.noun !== null && (q.role === 'add' || q.role === 'loss')) &&
+    [...nouns].every((noun) => world.partCountOf!(noun, askedStem) !== null)
+  ) {
+    const adds = plain.filter((q) => q.role === 'add');
+    const losses = plain.filter((q) => q.role === 'loss');
+    if (adds.length > 0) {
+      let acc: Amount | null = null;
+      for (const q of adds) {
+        const perItem = world.partCountOf!(q.noun!, askedStem)!;
+        const term = mulA(amount(q.exact), amount(perItem));
+        acc = acc === null ? term : addA(acc, term);
+      }
+      let ok = acc !== null;
+      for (const l of losses) {
+        if (!ok || acc === null) break;
+        const perItem = world.partCountOf!(l.noun!, askedStem)!;
+        const next = subA(acc, mulA(amount(l.exact), amount(perItem)));
+        if (next === null) {
+          ok = false;
+          break;
+        }
+        acc = next;
+      }
+      if (ok && acc !== null) {
+        return {
+          amount: acc,
+          shape: 'total by part-count (store)',
+          coveredKinds: [...nouns].map((noun) => `${noun} has ${world.partCountOf!(noun, askedStem)} ${askedStem}`)
+        };
+      }
+    }
+  }
   if (nouns.size > 1) {
     // A SUM ACROSS KINDS — the store decides (#65). Every quantity's noun
     // must be a kind of the thing asked for, and the question must be a

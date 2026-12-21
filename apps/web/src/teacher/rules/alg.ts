@@ -21,14 +21,21 @@ import { tSym, termBits, tVar, type Term } from './terms';
 import type { RewriteRule } from './types';
 
 const X = tSym('var.x');
+const a = tVar('a');
+const b = tVar('b');
 const c = tVar('c');
+const d = tVar('d');
+const e = tVar('e');
 const r = tVar('r');
 const rel = (lhs: Term, rhs: Term): Term => tSym('eq.rel', [lhs, rhs]);
-const plus = (a: Term, b: Term): Term => tSym('eq.plus', [a, b]);
-const times = (a: Term, b: Term): Term => tSym('eq.times', [a, b]);
-const minus = (a: Term, b: Term): Term => tSym('eq.minus', [a, b]);
-const dplus = (a: Term, b: Term): Term => tSym('eq.dplus', [a, b]);
-const dtimes = (a: Term, b: Term): Term => tSym('eq.dtimes', [a, b]);
+const plus = (lhs: Term, rhs: Term): Term => tSym('eq.plus', [lhs, rhs]);
+const times = (lhs: Term, rhs: Term): Term => tSym('eq.times', [lhs, rhs]);
+const minus = (lhs: Term, rhs: Term): Term => tSym('eq.minus', [lhs, rhs]);
+const dplus = (lhs: Term, rhs: Term): Term => tSym('eq.dplus', [lhs, rhs]);
+const dminus = (lhs: Term, rhs: Term): Term => tSym('eq.dminus', [lhs, rhs]);
+const dtimes = (lhs: Term, rhs: Term): Term => tSym('eq.dtimes', [lhs, rhs]);
+const rlinear = (slope: Term, offset: Term): Term => tSym('eq.rlinear', [slope, offset]);
+const rlinearSub = (slope: Term, offset: Term): Term => tSym('eq.rlinearsub', [slope, offset]);
 const solve = (equation: Term): Term => tSym('alg.solve', [equation]);
 
 const rule = (id: string, lhs: Term, rhs: Term): RewriteRule => ({
@@ -59,7 +66,15 @@ export const ALG_RULES: RewriteRule[] = [
   // Phase 6A positional digit equations (> 100): still cite `alg.solve-*`!
   rule('alg.solve-dplus-l', solve(rel(dplus(X, c), r)), tSym('dig.sub', [r, c])),
   rule('alg.solve-dplus-r', solve(rel(dplus(c, X), r)), tSym('dig.sub', [r, c])),
+  rule('alg.solve-dminus', solve(rel(dminus(X, c), r)), tSym('dig.add', [r, c])),
   rule('alg.solve-dtimes-l', solve(rel(dtimes(c, X), r)), tSym('dig.div', [r, c])),
-  rule('alg.solve-dtimes-r', solve(rel(dtimes(X, c), r)), tSym('dig.div', [r, c]))
+  rule('alg.solve-dtimes-r', solve(rel(dtimes(X, c), r)), tSym('dig.div', [r, c])),
+  // Phase 16D: Two-step & both-sides linear equations (`a·x + b = d·x + e` MUST precede wildcard `r`!):
+  rule('alg.solve-both-pp', solve(rel(dplus(dtimes(a, X), b), dplus(dtimes(d, X), e))), tSym('dig.div', [tSym('dig.sub', [e, b]), tSym('dig.sub', [a, d])])),
+  rule('alg.solve-linear-plus', solve(rel(dplus(dtimes(a, X), b), r)), tSym('dig.div', [tSym('dig.sub', [r, b]), a])),
+  rule('alg.solve-linear-minus', solve(rel(dminus(dtimes(a, X), b), r)), tSym('dig.div', [tSym('dig.add', [r, b]), a])),
+  rule('alg.solve-linear-neg', solve(rel(tSym('eq.dplusneg', [dtimes(a, X), b]), r)), tSym('int.neg', [tSym('dig.div', [tSym('dig.sub', [b, r]), a])])),
+  rule('alg.solve-rat-linear-plus', solve(rel(rlinear(a, b), r)), tSym('rat.div', [tSym('rat.sub', [r, b]), a])),
+  rule('alg.solve-rat-linear-minus', solve(rel(rlinearSub(a, b), r)), tSym('rat.div', [tSym('rat.add', [r, b]), a]))
 ];
 

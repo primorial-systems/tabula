@@ -206,7 +206,10 @@ function measure(input: NetworkEntropyInput): { report: NetworkEntropyReport; pe
     set.add(n.object);
     deniedBySlot.set(k, set);
   }
+  const ancestorMemo = new Map<string, string[]>();
   const ancestorsOf = (word: string): string[] => {
+    const cached = ancestorMemo.get(word);
+    if (cached !== undefined) return cached;
     const reached: string[] = [];
     const seen = new Set<string>([word]);
     let frontier = [word];
@@ -222,6 +225,7 @@ function measure(input: NetworkEntropyInput): { report: NetworkEntropyReport; pe
       }
       frontier = next;
     }
+    ancestorMemo.set(word, reached);
     return reached;
   };
   // Gap mentions per word: a gap utterance mentions every token in it.

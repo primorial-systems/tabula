@@ -22,6 +22,8 @@ import { intToDecimal } from './int';
 import { parseLogicDrill } from './logic';
 import { tLit, tSym, type Term } from './terms';
 import { RULE_DEFAULT_FUEL } from './engine';
+import type { RuleStore } from './types';
+import { parseSynthesizedFunctionQuery } from './conversationalSynthesis';
 
 export interface ParsedRewritePrompt {
   drill: string;
@@ -39,7 +41,9 @@ const FAMILY_FUEL: Record<string, number> = {
   exponent: 100_000,
   // The sqrt search's lt(n, k·k) chains cost ~n steps per level (measured
   // ~11k for sqrt(400)).
-  'square-root': 60_000
+  'square-root': 60_000,
+  gcf: 80_000,
+  lcm: 80_000
 };
 
 /** The budget for a story that came out fractional (TASKS #67). */
@@ -321,11 +325,226 @@ function parseExtendedArithmeticPrompt(text: string): ParsedRewritePrompt | null
 }
 
 /**
+ * Phase 16D: Natural-language symbolic linear equations in one variable (`x`)
+ * requiring an explicit `=` symbol:
+ *   - "If 4x + 9 = 45, what is x?"
+ *   - "Solve 4x - 7 = 29" / "4x + 9 = 45"
+ *   - "If 5x + 3 = 2x + 24, what is x?" / "Solve 3x + 5 = x + 19"
+ *   - "Solve 2x + 1 = 8" (exact rational 3.5) / "Solve 2x + 10 = 4" (-3)
+ *
+ * Strictly declines degenerate `0x = c` (`x + 3 = x + 5`) and non-linear forms.
+ */
+function parseLinearSide(sideRaw: string): { a: number; b: number } | null {
+  const compact = sideRaw.replace(/\s+/g, '').replace(/×/g, '*');
+  if (compact.length === 0 || /[^0-9x*+-]/i.test(compact)) return null;
+  // Reject `x*x` or `xx` or multiple `/`
+  if (/xx|x\*x/i.test(compact)) return null;
+  // Tokenize into signed additive terms `[+-]?[^+-]+`
+  const tokens = compact.match(/[+-]?[^+-]+/g);
+  if (tokens === null || tokens.length === 0 || tokens.some((t) => t === '+' || t === '-')) return null;
+  if (tokens.join('') !== compact) return null;
+
+  let a = 0;
+  let b = 0;
+  for (const tok of tokens) {
+    let sign = 1;
+    let body = tok;
+    if (body.startsWith('+')) body = body.slice(1);
+    else if (body.startsWith('-')) {
+      sign = -1;
+      body = body.slice(1);
+    }
+    if (body.length === 0) return null;
+    if (/^[xX]$/.test(body)) {
+      a += sign;
+      continue;
+    }
+    const coeffLeft = body.match(/^(\d+)\*?[xX]$/);
+    if (coeffLeft !== null) {
+      a += sign * Number(coeffLeft[1]);
+      continue;
+    }
+    const coeffRight = body.match(/^[xX]\*(\d+)$/);
+    if (coeffRight !== null) {
+      a += sign * Number(coeffRight[1]);
+      continue;
+    }
+    if (/^\d+$/.test(body)) {
+      b += sign * Number(body);
+      continue;
+    }
+    return null;
+  }
+  if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b)) return null;
+  if (Math.abs(a) > MAX_POSITIONAL_INT || Math.abs(b) > MAX_POSITIONAL_INT) return null;
+  return { a, b };
+}
+
+function parseExtendedLinearAlgebraPrompt(text: string): ParsedRewritePrompt | null {
+  if (!text.includes('=')) return null;
+  const cleaned = text.trim().replace(/[?.!]+$/, '').trim();
+  let eqBody: string | null = null;
+
+  const ifWhat = cleaned.match(/^if\s+([^,?]+?=.+?)(?:,\s*|\s+)(?:then\s+)?(?:what\s+is\s+x|find\s+x|solve(?:\s+for\s+x)?)$/i);
+  if (ifWhat !== null) eqBody = ifWhat[1].trim();
+  if (eqBody === null) {
+    const solveLead = cleaned.match(/^(?:solve(?:\s+for\s+x)?|find\s+x(?:\s+in|\s+when|\s+if)?)\s*:?\s*([^,?]+?=.+)$/i);
+    if (solveLead !== null) eqBody = solveLead[1].trim();
+  }
+  if (eqBody === null) {
+    const trailingWhat = cleaned.match(/^([^,?]+?=.+?)(?:,\s*|\.\s+|\s+)(?:what\s+is\s+x|find\s+x|solve(?:\s+for\s+x)?)$/i);
+    if (trailingWhat !== null) eqBody = trailingWhat[1].trim();
+  }
+  if (eqBody === null && /^[0-9xX*+\-\s]+=[0-9xX*+\-\s]+$/.test(cleaned) && /[xX]/.test(cleaned)) {
+    eqBody = cleaned;
+  }
+  if (eqBody === null) return null;
+
+  const parts = eqBody.split('=');
+  if (parts.length !== 2) return null;
+  const lhs = parseLinearSide(parts[0]);
+  const rhs = parseLinearSide(parts[1]);
+  if (lhs === null || rhs === null) return null;
+
+  // Normalize orientation so net variable coefficient `netA = aL - aR > 0`:
+  let aL = lhs.a;
+  let bL = lhs.b;
+  let aR = rhs.a;
+  let bR = rhs.b;
+  if (aL === aR) return null; // 0·x = const -> no unique solution, decline honestly!
+  if (aL < aR) {
+    [aL, aR] = [aR, aL];
+    [bL, bR] = [bR, bL];
+  }
+  const netA = aL - aR;
+  const netRhs = bR - bL; // netA * x = netRhs
+
+  const X = tSym('var.x');
+  // Both sides carry positive variable & non-negative offsets (`aL·x + bL = aR·x + bR` with exact non-negative integer root):
+  if (
+    aL > 0 &&
+    aR > 0 &&
+    bL >= 0 &&
+    bR >= bL &&
+    netRhs % netA === 0
+  ) {
+    return {
+      drill: 'solve-x-linear',
+      term: tSym('alg.solve', [
+        tSym('eq.rel', [
+          tSym('eq.dplus', [tSym('eq.dtimes', [dig(aL), X]), dig(bL)]),
+          tSym('eq.dplus', [tSym('eq.dtimes', [dig(aR), X]), dig(bR)])
+        ])
+      ]),
+      fuel: POSITIONAL_FUEL
+    };
+  }
+
+  // Canonical single-variable reduced form `netA * x ± |offset| = target`:
+  // Fold `aR` onto LHS so `netA * x + bL = bR` (when `aR === 0` or general linear reduction):
+  const cOffset = bL;
+  const target = bR;
+
+  if (netRhs >= 0 && netRhs % netA === 0) {
+    if (cOffset >= 0 && target >= cOffset) {
+      if (netA === 1 && cOffset === 0) {
+        return {
+          drill: 'solve-x-add',
+          term: tSym('alg.solve', [tSym('eq.rel', [tSym('eq.dplus', [X, dig(0)]), dig(target)])]),
+          fuel: POSITIONAL_FUEL
+        };
+      }
+      return {
+        drill: 'solve-x-linear',
+        term: tSym('alg.solve', [
+          tSym('eq.rel', [
+            tSym('eq.dplus', [tSym('eq.dtimes', [dig(netA), X]), dig(cOffset)]),
+            dig(target)
+          ])
+        ]),
+        fuel: POSITIONAL_FUEL
+      };
+    }
+    if (cOffset < 0 && target >= 0) {
+      return {
+        drill: 'solve-x-linear',
+        term: tSym('alg.solve', [
+          tSym('eq.rel', [
+            tSym('eq.dminus', [tSym('eq.dtimes', [dig(netA), X]), dig(-cOffset)]),
+            dig(target)
+          ])
+        ]),
+        fuel: POSITIONAL_FUEL
+      };
+    }
+    // General non-negative integer root where `bL` and `bR` were negative: `netA * x + 0 = netRhs`
+    return {
+      drill: 'solve-x-linear',
+      term: tSym('alg.solve', [
+        tSym('eq.rel', [
+          tSym('eq.dplus', [tSym('eq.dtimes', [dig(netA), X]), dig(0)]),
+          dig(netRhs)
+        ])
+      ]),
+      fuel: POSITIONAL_FUEL
+    };
+  }
+
+  // Negative integer root (`netRhs < 0` and `(-netRhs) % netA === 0`), e.g. `2x + 10 = 4 -> x = -3`:
+  if (netRhs < 0 && -netRhs % netA === 0) {
+    const posOffset = cOffset >= 0 && target >= 0 && cOffset > target ? cOffset : -netRhs;
+    const posTarget = cOffset >= 0 && target >= 0 && cOffset > target ? target : 0;
+    return {
+      drill: 'solve-x-linear',
+      term: tSym('alg.solve', [
+        tSym('eq.rel', [
+          tSym('eq.dplusneg', [tSym('eq.dtimes', [dig(netA), X]), dig(posOffset)]),
+          dig(posTarget)
+        ])
+      ]),
+      fuel: POSITIONAL_FUEL
+    };
+  }
+
+  // Non-integer positive rational root on explicit two-step equation (`2x + 1 = 8 -> 3.5`),
+  // while leaving single-term `If 3 * x = 10, what is x?` untouched so C2 integer-only drill guard holds!
+  const isBareSingleMul = (lhs.b === 0 && rhs.a === 0) || (rhs.b === 0 && lhs.a === 0);
+  if (!isBareSingleMul && netRhs > 0) {
+    const rA = ratTerm(rational(netA, 1));
+    if (cOffset >= 0 && target >= cOffset) {
+      const rB = ratTerm(rational(cOffset, 1));
+      const rR = ratTerm(rational(target, 1));
+      if (rA !== null && rB !== null && rR !== null) {
+        return {
+          drill: 'solve-x-linear',
+          term: tSym('alg.solve', [tSym('eq.rel', [tSym('eq.rlinear', [rA, rB]), rR])]),
+          fuel: STORY_RAT_FUEL
+        };
+      }
+    } else if (cOffset < 0 && target >= 0) {
+      const rB = ratTerm(rational(-cOffset, 1));
+      const rR = ratTerm(rational(target, 1));
+      if (rA !== null && rB !== null && rR !== null) {
+        return {
+          drill: 'solve-x-linear',
+          term: tSym('alg.solve', [tSym('eq.rel', [tSym('eq.rlinearsub', [rA, rB]), rR])]),
+          fuel: STORY_RAT_FUEL
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
  * Lift a prompt into the engine's term language. Null = unparseable or
  * outside the rewrite domain — the caller falls through.
  */
-export function parseRewritePrompt(prompt: string, world?: StoryWorld): ParsedRewritePrompt | null {
+export function parseRewritePrompt(prompt: string, world?: StoryWorld, ruleStore?: RuleStore): ParsedRewritePrompt | null {
   const text = normalizeNumericGrouping(prompt.trim());
+  const synthFn = parseSynthesizedFunctionQuery(text, ruleStore);
+  if (synthFn !== null) return { drill: synthFn.head, term: synthFn.term, fuel: POSITIONAL_FUEL };
   const logic = parseLogicDrillFromText(text);
   if (logic !== null) return { drill: logic.drill, term: logic.term, fuel: RULE_DEFAULT_FUEL };
   const drills = [
@@ -382,6 +601,8 @@ export function parseRewritePrompt(prompt: string, world?: StoryWorld): ParsedRe
   }
   const extended = parseExtendedArithmeticPrompt(text);
   if (extended !== null) return extended;
+  const linearAlg = parseExtendedLinearAlgebraPrompt(text);
+  if (linearAlg !== null) return linearAlg;
   // THE STORY-STATE ENGINE (TASKS #64) — a word problem read as a state:
   // quantities with nouns, owners and roles (gained, lost, a later state, a
   // rate), a question kind (total, residual, start, change, difference,
@@ -398,7 +619,7 @@ export function parseRewritePrompt(prompt: string, world?: StoryWorld): ParsedRe
     return {
       drill: `story-${story.shape.replace(/[^a-z]+/g, '-')}`,
       term: story.term,
-      fuel: story.deck === 'rat' ? STORY_RAT_FUEL : RULE_DEFAULT_FUEL
+      fuel: story.deck === 'rat' ? STORY_RAT_FUEL : story.deck === 'digits' ? POSITIONAL_FUEL : RULE_DEFAULT_FUEL
     };
   }
   // R9 stretch: a story no template anchors is still a story — the general

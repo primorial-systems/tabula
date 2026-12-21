@@ -451,6 +451,16 @@ export class ServerSession {
     }
   }
 
+  /** Priority yield guard so incoming `/api/chat` turns pause background training slices immediately. */
+  withInteractivePriority<T>(fn: () => T): T {
+    this.trainingLoop?.beginInteractiveTurn();
+    try {
+      return fn();
+    } finally {
+      this.trainingLoop?.endInteractiveTurn();
+    }
+  }
+
   /** Import a bootstrap record into the singular teacher (the browser's
    *  import path is gone). Returns the same summary importBootstrap gives. */
   async importRecord(record: BootstrapRecord): Promise<{ restored: number; conversations: number; definitions: number; droppedWords: number; stale: number }> {
@@ -810,7 +820,7 @@ export class ServerSession {
         const flushed: ServerSnapshot = {
           kind: 'snapshot',
           at: started,
-          traces: this.session?.observer.getMemoryBank().all().length ?? 0,
+          traces: this.session?.observer.getMemoryBank().stats().traceCount ?? 0,
           deck: 'en-20000',
           // Nothing was exported: the store took the write, row by row.
           bytes: 0
@@ -928,7 +938,7 @@ export class ServerSession {
       savedAt: this.savedAt,
       lastSaveMs: this.lastSaveMs,
       modelPath: this.modelPath,
-      tracesInModel: this.session?.observer.getMemoryBank().all().length ?? 0,
+      tracesInModel: this.session?.observer.getMemoryBank().stats().traceCount ?? 0,
       tickCount: this.session?.observer.getState().tickCount ?? 0,
       build: SERVER_BUILD,
       training: this.trainingLoop !== null ? this.trainingLoop.statistics() : (this.options.train ? EMPTY_TRAINING_STATS : null),

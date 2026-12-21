@@ -8,6 +8,7 @@
  * rule, so an int term always picks the sign-aware branch.
  */
 
+import { digitsToDecimal } from './digits';
 import { natToDecimal } from './peano';
 import { tLit, tSym, termBits, tVar, type Term } from './terms';
 import type { RewriteRule } from './types';
@@ -64,7 +65,7 @@ export const INT_RULES: RewriteRule[] = [
 export function intToDecimal(term: Term): number | null {
   if (term.t !== 'sym') return null;
   if (term.head === 'int.neg' && term.args.length === 1) {
-    const value = natToDecimal(term.args[0]);
+    const value = natToDecimal(term.args[0]) ?? digitsToDecimal(term.args[0]);
     return value === null ? null : -value;
   }
   return natToDecimal(term);

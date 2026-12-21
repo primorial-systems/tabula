@@ -220,12 +220,17 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
     private persistedTraceStamps: Map<string, PersistedTraceStamp> | null = null;
     private persistedWordStamps: Map<string, PersistedWordStamp> | null = null;
     private persistedRelationsSync: {
-      epoch: number;
+      relEpoch: number;
       relLen: number;
+      hypEpoch: number;
       hypLen: number;
+      confEpoch: number;
       confSize: number;
+      srcEpoch: number;
       srcSize: number;
+      negEpoch: number;
       negLen: number;
+      grownEpoch: number;
       grownSize: number;
     } | null = null;
 
@@ -410,7 +415,23 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
         }
         this.persistedTraceStamps = tStamps;
         this.persistedWordStamps = wStamps;
-        this.persistedRelationsSync = null;
+        this.persistedRelationsSync =
+          learningState !== null && learningState !== undefined && typeof this.persistence.upsertLearningState === 'function'
+            ? {
+                relEpoch: this.chaperoneRelationsEpoch,
+                relLen: this.chaperoneRelations.length,
+                hypEpoch: this.hypothesisEdgesEpoch,
+                hypLen: this.hypothesisEdges.length,
+                confEpoch: this.edgeConfidenceEpoch,
+                confSize: this.edgeConfidence.size,
+                srcEpoch: this.edgeSourcesEpoch,
+                srcSize: this.edgeSources.size,
+                negEpoch: this.negationsEpoch,
+                negLen: this.negations.length,
+                grownEpoch: this.grownWordsEpoch,
+                grownSize: this.grownWords.size
+              }
+            : null;
       } else {
         this.persistedTraceStamps = null;
         this.persistedWordStamps = null;
@@ -556,10 +577,12 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
       // Ingested edges + the standing hypothesis tier (M5).
       if (Array.isArray(ls.relations)) {
         this.chaperoneRelations = parseRelations(ls.relations);
+        this.chaperoneRelationsEpoch += 1;
         this.invalidateRelations();
       }
       if (Array.isArray(ls.hypothesisEdges)) {
         this.hypothesisEdges = parseHypothesisEdges(ls.hypothesisEdges);
+        this.hypothesisEdgesEpoch += 1;
       }
       if (Array.isArray(ls.compiledRules)) {
         this.compiledRules = parseCompiledRules(ls.compiledRules);
@@ -604,14 +627,17 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
       if (edgeConfidence !== null) {
         this.edgeConfidence.clear();
         for (const [key, value] of parseFiniteMap(edgeConfidence)) this.edgeConfidence.set(key, value);
+        this.edgeConfidenceEpoch += 1;
       }
       const edgeSources = asRecord(ls.edgeSources);
       if (edgeSources !== null) {
         this.edgeSources.clear();
         for (const [key, value] of parseEdgeSources(edgeSources)) this.edgeSources.set(key, value);
+        this.edgeSourcesEpoch += 1;
       }
       if (Array.isArray(ls.negations)) {
         this.negations = parseNegations(ls.negations);
+        this.negationsEpoch += 1;
       }
       if (Array.isArray(ls.resolvedSweepConflicts)) {
         this.resolvedSweepConflicts = parseStringSet(ls.resolvedSweepConflicts);
@@ -803,26 +829,24 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
           this.persistedWordStamps !== null;
 
         const relSyncNow = {
-          epoch: this.relationsMutationEpoch,
+          relEpoch: this.chaperoneRelationsEpoch,
           relLen: this.chaperoneRelations.length,
+          hypEpoch: this.hypothesisEdgesEpoch,
           hypLen: this.hypothesisEdges.length,
+          confEpoch: this.edgeConfidenceEpoch,
           confSize: this.edgeConfidence.size,
+          srcEpoch: this.edgeSourcesEpoch,
           srcSize: this.edgeSources.size,
+          negEpoch: this.negationsEpoch,
           negLen: this.negations.length,
+          grownEpoch: this.grownWordsEpoch,
           grownSize: this.grownWords.size
         };
 
-        const relationsUnchanged =
+        const canUpsertLearningFields =
           canIncremental &&
           typeof this.persistence.upsertLearningState === 'function' &&
-          this.persistedRelationsSync !== null &&
-          this.persistedRelationsSync.epoch === relSyncNow.epoch &&
-          this.persistedRelationsSync.relLen === relSyncNow.relLen &&
-          this.persistedRelationsSync.hypLen === relSyncNow.hypLen &&
-          this.persistedRelationsSync.confSize === relSyncNow.confSize &&
-          this.persistedRelationsSync.srcSize === relSyncNow.srcSize &&
-          this.persistedRelationsSync.negLen === relSyncNow.negLen &&
-          this.persistedRelationsSync.grownSize === relSyncNow.grownSize;
+          this.persistedRelationsSync !== null;
 
         // Build deliberative learning state fields (skipping 11+ MB of static
         // relation/grownWord maps when relationsUnchanged is true).
@@ -954,9 +978,38 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
           if (!nextWordStamps.has(oldWord)) deletedWords.push(oldWord);
         }
 
-        const learningWrite = relationsUnchanged
-          ? this.persistence.upsertLearningState!(coreLearningFields, LEARNING_STATE_KEY_ORDER)
-          : this.persistence.saveLearningState(buildFullLearningState());
+        // Yield once to the event loop before encoding/writing dirty SQLite rows
+        // so queued HTTP requests (`/api/chat`, `/api/state`) run without stall.
+        await new Promise<void>((resolve) =>
+          typeof setImmediate === 'function' ? setImmediate(resolve) : setTimeout(resolve, 0)
+        );
+
+        let learningWrite: Promise<void>;
+        if (canUpsertLearningFields) {
+          const prevSync = this.persistedRelationsSync!;
+          const deltaLearningFields: Record<string, unknown> = { ...coreLearningFields };
+          if (prevSync.grownEpoch !== relSyncNow.grownEpoch || prevSync.grownSize !== relSyncNow.grownSize) {
+            deltaLearningFields.grownWords = this.grownWordList();
+          }
+          if (prevSync.relEpoch !== relSyncNow.relEpoch || prevSync.relLen !== relSyncNow.relLen) {
+            deltaLearningFields.relations = this.chaperoneRelations;
+          }
+          if (prevSync.hypEpoch !== relSyncNow.hypEpoch || prevSync.hypLen !== relSyncNow.hypLen) {
+            deltaLearningFields.hypothesisEdges = this.hypothesisEdges;
+          }
+          if (prevSync.confEpoch !== relSyncNow.confEpoch || prevSync.confSize !== relSyncNow.confSize) {
+            deltaLearningFields.edgeConfidence = Object.fromEntries(this.edgeConfidence);
+          }
+          if (prevSync.srcEpoch !== relSyncNow.srcEpoch || prevSync.srcSize !== relSyncNow.srcSize) {
+            deltaLearningFields.edgeSources = Object.fromEntries(this.edgeSources);
+          }
+          if (prevSync.negEpoch !== relSyncNow.negEpoch || prevSync.negLen !== relSyncNow.negLen) {
+            deltaLearningFields.negations = this.negations;
+          }
+          learningWrite = this.persistence.upsertLearningState!(deltaLearningFields, LEARNING_STATE_KEY_ORDER);
+        } else {
+          learningWrite = this.persistence.saveLearningState(buildFullLearningState());
+        }
 
         await Promise.all([
           this.persistence.upsertWordStates!(dirtyWords, deletedWords),

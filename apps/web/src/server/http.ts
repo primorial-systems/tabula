@@ -297,7 +297,7 @@ function route(req: IncomingMessage, res: ServerResponse, server: ServerSession)
           sendJson(res, 400, { error: 'utterance required' });
           return;
         }
-        const answer = teacher.chatAnswer(utterance);
+        const answer = server.withInteractivePriority(() => teacher.chatAnswer(utterance));
         // A creative answer is graded against the provenance the SERVER
         // composed from, handed back as a one-shot token.
         if (answer.mode === 'creative') {
@@ -379,7 +379,7 @@ function route(req: IncomingMessage, res: ServerResponse, server: ServerSession)
       }
 
       if (path === '/api/teach-reply') {
-        const reply = server.tryTeachReply(String(body.utterance ?? ''));
+        const reply = server.withInteractivePriority(() => server.tryTeachReply(String(body.utterance ?? '')));
         sendJson(res, 200, reply === null ? { handled: false } : reply);
         return;
       }

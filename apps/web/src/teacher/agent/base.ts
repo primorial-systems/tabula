@@ -588,4 +588,12 @@ export class TeacherAgentCore {
     practice: { completed: 0, abandoned: 0 },
     'verify-belief': { completed: 0, abandoned: 0 }
   };
+
+  // ── Phase 16A: Per-collection persistence epochs (prevents 35+ MB full learning_state rewrites on teach/review) ──
+  protected chaperoneRelationsEpoch = 0;
+  protected hypothesisEdgesEpoch = 0;
+  protected edgeConfidenceEpoch = 0;
+  protected edgeSourcesEpoch = 0;
+  protected negationsEpoch = 0;
+  protected grownWordsEpoch = 0;
 }

@@ -111,6 +111,18 @@ import { unitFor, type LearnedScales, type NamedQuantity } from './science/dimen
 import { TAUGHT_MAGNITUDES, type BoundSource, type TaughtMagnitude } from './science/magnitudes';
 import { evaluateProofVerbalizer, expandStoredOperatorEdges, isProofVerbalizerQuery } from './proofVerbalizer';
 import {
+  detectMissingPartCountInStory,
+  parsePartCountQuestion,
+  parseTaughtPartCountSentence,
+  pluralizePartNoun,
+  resolvePartCount,
+  type TaughtPartCount
+} from './rules/partCounts';
+import {
+  ingestExamplesAndSynthesize,
+  parseConversationalRuleExamples
+} from './rules/conversationalSynthesis';
+import {
   evaluateSciencePrompt,
   liveLearnedScales,
   liveMagnitudeBounds,
@@ -287,6 +299,21 @@ export class TeacherAgent extends TeacherAgentComposed {
   /** Task 46: a pending labeled guess awaiting user confirmation or denial. */
   private lastPendingGuess: { subject: string; predicate: RelationPredicate; object: string } | null = null;
 
+  /** Phase 16C: a pending contradicting/multi-parent declarative awaiting bare "Yes" / "No" confirmation. */
+  private pendingConflictConfirmation: {
+    claims: Array<{ subject: string; predicate: RelationPredicate; object: string }>;
+    utterance: string;
+  } | null = null;
+
+  /** Phase 16A: fast-path memo once all curriculum magnitude rows are stored. */
+  private allCurriculumMagnitudesTaught = false;
+
+  /** Phase 16C: session ledger of conversational input-output examples for live rule synthesis. */
+  private readonly conversationalRuleExamples = new Map<
+    string,
+    Array<{ args: readonly number[]; output: number; displayName: string; drillSlot: string | null }>
+  >();
+
   /** Task 97: non-deleting ledger of Popperian conjectures proposed in this session. */
   private readonly conjectureLedger: Conjecture[] = [];
 
@@ -391,6 +418,7 @@ export class TeacherAgent extends TeacherAgentComposed {
 
   /** Teach the next not-yet-ingested `TAUGHT_MAGNITUDES` row for the autonomous classroom loop. */
   teachNextCurriculumMagnitude(): TaughtMagnitude | null {
+    if (this.allCurriculumMagnitudesTaught) return null;
     const existingWhats = new Set(
       this.session.observer
         .getMemoryBank()
@@ -399,8 +427,53 @@ export class TeacherAgent extends TeacherAgentComposed {
         .map((t) => String(t.metadata?.what))
     );
     const next = TAUGHT_MAGNITUDES.find((row) => !existingWhats.has(row.what));
-    if (next === undefined) return null;
+    if (next === undefined) {
+      this.allCurriculumMagnitudesTaught = true;
+      return null;
+    }
     return this.teachMagnitude(next) !== null ? next : null;
+  }
+
+  /** Store an explicit quantitative part cardinality ("An elephant has 4 legs.") with trace + graph provenance. */
+  teachPartCount(row: TaughtPartCount): { traceId: string | null; edges: Array<{ subject: string; predicate: RelationPredicate; object: string }> } {
+    for (const word of [row.subject, row.part]) {
+      if (!this.knowsWord(word)) {
+        this.growVocabulary([word]);
+      }
+      const st = this.states.get(word);
+      if (st !== undefined && st.traceId === null) this.teach(word);
+    }
+    this.session.settleField();
+    this.session.observeText(row.sentence);
+    this.session.observer.tick(0.02);
+    const trace = this.session.storeMemory(row.sentence, {
+      metadata: {
+        kind: 'taught-part-count',
+        subject: row.subject,
+        part: row.part,
+        count: row.count
+      }
+    });
+    const edges: Array<{ subject: string; predicate: RelationPredicate; object: string }> = [];
+    if (row.count === 0) {
+      this.storeNegation(row.subject, 'has-part', row.part, row.sentence, 'taught');
+      edges.push({ subject: row.subject, predicate: 'has-part', object: row.part });
+    } else {
+      this.retractNegation(row.subject, 'has-part', row.part);
+      const edge: Relation = {
+        subject: row.subject,
+        predicate: 'has-part',
+        object: row.part,
+        source: `conversation: ${row.sentence}`,
+        origin: 'conversation',
+        sourceClasses: ['conversation']
+      };
+      this.applyRelations([edge], { allowUnknownSubjects: true, multiValued: true });
+      this.addEdgeSource(row.subject, 'has-part', row.part, 'conversation');
+      edges.push({ subject: row.subject, predicate: 'has-part', object: row.part });
+    }
+    if (trace !== null) this.maybePersist();
+    return { traceId: trace?.id ?? null, edges };
   }
 
   /** Record an observed quantity sighting in memory (`observedBounds` requires >= 3 sightings). */
@@ -881,7 +954,8 @@ export class TeacherAgent extends TeacherAgentComposed {
    * References ("it", "that") resolve against the recent working-memory
    * window first; the observer never guesses a referent.
    */
-  chatAnswer(utterance: string): ChatAnswerWithMemory {
+  chatAnswer(utterance: string, callOptions?: { silentPractice?: boolean }): ChatAnswerWithMemory {
+    const silentPractice = callOptions?.silentPractice === true;
     // Resolve references against the window BEFORE noting the current turn —
     // otherwise the utterance would be its own referent source ("is it always
     // like that?" -> "alway"). Known words are preferred referents. Clock and
@@ -896,18 +970,16 @@ export class TeacherAgent extends TeacherAgentComposed {
       laps.push(`${label} ${now - profileLast} ms`);
       profileLast = now;
     };
-    const isProofMetaQuery = isProofVerbalizerQuery(utterance);
-    const isEpisodicMetaQuery = isEpisodicRecallQuestion(utterance);
+    const isProofMetaQuery = !silentPractice && isProofVerbalizerQuery(utterance);
+    const isEpisodicMetaQuery = !silentPractice && isEpisodicRecallQuestion(utterance);
     const resolved =
-      isClockOrDateQuestion(utterance) || isProofMetaQuery || isEpisodicMetaQuery
+      silentPractice || isClockOrDateQuestion(utterance) || isProofMetaQuery || isEpisodicMetaQuery
         ? utterance.trim()
         : resolveReferences(utterance, this.workingMemory.all(), (word) => known.has(word));
-    this.workingMemory.note('user', utterance);
-    // P14: the user's own words are corroborating evidence — a declarative
-    // statement that expresses an existing relation ("my dog can bark")
-    // adds the conversation source class to that edge. Questions and
-    // negations never mine (evidenceInText gates them).
-    this.noteConversationEvidence(resolved);
+    if (!silentPractice) {
+      this.workingMemory.note('user', utterance);
+      this.noteConversationEvidence(resolved);
+    }
     // Phase 7C: evaluate conversational episodic recall BEFORE `observeTurn`
     // so asking "have we talked about unicorns before?" never imprints
     // "unicorn" as a prior discussion topic!
@@ -918,12 +990,19 @@ export class TeacherAgent extends TeacherAgentComposed {
     // session boundaries) and the facts clearly relevant to it are retrieved
     // — tagged as remembered, gated by topic overlap. The 8-turn working
     // window above is untouched: this is the selective long-term channel.
-    const episodicTurn = this.episodic.observeTurn('user', utterance, Date.now(), {
-      isMetaQuery: isEpisodicMetaQuery
-    });
-    const remembered = this.episodic.recall(utterance, {
-      sessionStarted: episodicTurn.sessionStarted
-    });
+    const episodicTurn = silentPractice
+      ? { sessionStarted: false, stored: [] }
+      : this.episodic.observeTurn('user', utterance, Date.now(), {
+          isMetaQuery: isEpisodicMetaQuery
+        });
+    const remembered = silentPractice
+      ? []
+      : this.episodic.recall(utterance, {
+          sessionStarted: episodicTurn.sessionStarted
+        });
+    const noteObserverReply = (text: string): void => {
+      if (!silentPractice) this.workingMemory.note('observer', text);
+    };
     const finish = <T extends ChatAnswer>(answer: T, options?: { preservePrior?: boolean }): ChatAnswerWithMemory => {
       if (process.env.OBSERVER_PROFILE_CHAT === '1') {
         lap(`finish(${answer.mode})`);
@@ -932,9 +1011,11 @@ export class TeacherAgent extends TeacherAgentComposed {
       // TASKS.md #17: the deviation meter reads the ANSWER — what it said and
       // what backs it — never the branch that returned it.
       const speech = readSpeech(answer);
-      this.noteSpeech(speech);
-      if (answer.mode !== 'decline' && options?.preservePrior !== true) {
-        this.lastSpokenAnswer = { utterance: resolved, answer };
+      if (!silentPractice) {
+        this.noteSpeech(speech);
+        if (answer.mode !== 'decline' && options?.preservePrior !== true) {
+          this.lastSpokenAnswer = { utterance: resolved, answer };
+        }
       }
       return {
         ...answer,
@@ -945,13 +1026,15 @@ export class TeacherAgent extends TeacherAgentComposed {
     };
     // Encounter tracking: deck words the observer HEARS but has no
     // definition for become curiosity fuel.
-    for (const token of tokenizeText(utterance)) {
-      const state = this.states.get(token);
-      if (state !== undefined && state.word.definition.trim().length === 0) {
-        this.encounterCounts.set(token, (this.encounterCounts.get(token) ?? 0) + 1);
-      }
-      if (isContentWord(token)) {
-        this.exposureCounts.set(token, (this.exposureCounts.get(token) ?? 0) + 1);
+    if (!silentPractice) {
+      for (const token of tokenizeText(utterance)) {
+        const state = this.states.get(token);
+        if (state !== undefined && state.word.definition.trim().length === 0) {
+          this.encounterCounts.set(token, (this.encounterCounts.get(token) ?? 0) + 1);
+        }
+        if (isContentWord(token)) {
+          this.exposureCounts.set(token, (this.exposureCounts.get(token) ?? 0) + 1);
+        }
       }
     }
     if (resolved.trim().length === 0) {
@@ -972,13 +1055,94 @@ export class TeacherAgent extends TeacherAgentComposed {
       }
     }
 
+    // 0.4 PENDING CONFLICT / LABELED-GUESS CONFIRMATION (Phase 16C):
+    //     Resolve open epistemic confirmation prompts ("I already have that a
+    //     mercury is a poison — is a mercury really a metal?" or "I'd guess ...
+    //     — is that right?") on bare "Yes." / "No." BEFORE memorized ESL
+    //     dialogue pairs ("Yes." -> "That is a bank...") can hijack the turn!
+    const rawFeedback = utterance.trim().toLowerCase().replace(/[.!]+$/, '').trim();
+    const isBareYes =
+      /^(?:yes|yep|yeah|affirmative|sure|indeed|yes[,\s]+(?:it\s+is|really|please|do|that'?s\s+(?:right|correct)))$/.test(rawFeedback);
+    const isBareNo =
+      /^(?:no|nope|nah|no[,\s]+(?:it\s+isn'?t|it\s+is\s+not|keep\s+what\s+you\s+had|that'?s\s+(?:wrong|incorrect)))$/.test(rawFeedback);
+
+    if (!silentPractice && this.pendingConflictConfirmation !== null) {
+      const pending = this.pendingConflictConfirmation;
+      this.pendingConflictConfirmation = null;
+      if (isBareYes) {
+        const classes = ['conversation', 'world-feedback'] as const;
+        const toIngest: Relation[] = [];
+        for (const claim of pending.claims) {
+          this.retractNegation(claim.subject, claim.predicate, claim.object);
+          if (!this.knowsWord(claim.subject)) {
+            this.growVocabulary([claim.subject]);
+            this.teach(claim.subject);
+          } else {
+            const st = this.states.get(claim.subject);
+            if (st !== undefined && st.traceId === null) this.teach(claim.subject);
+          }
+          toIngest.push({
+            subject: claim.subject,
+            predicate: claim.predicate,
+            object: claim.object,
+            source: `conversation-confirmed: ${pending.utterance}`,
+            origin: 'conversation',
+            sourceClasses: [...classes]
+          });
+        }
+        this.applyRelations(toIngest, { allowUnknownSubjects: true, multiValued: true });
+        for (const claim of pending.claims) {
+          for (const cls of classes) this.addEdgeSource(claim.subject, claim.predicate, claim.object, cls);
+          this.promoteHypothesisIfCorroborated(claim.subject, claim.predicate, claim.object);
+        }
+        const summary = pending.claims
+          .map((c) => `${article(c.subject)} ${c.subject} ${predicateVerb(c.predicate, c.object)} ${c.object}`)
+          .join(', and ');
+        const response = `Understood — ${summary}.`;
+        noteObserverReply(response);
+        this.noteAnswerMode('operator');
+        return finish({
+          mode: 'operator',
+          response,
+          operator: { kind: 'compiled-rule', concept: pending.claims[0].subject, drill: 'declarative', answer: response },
+          provenance: { traceIds: [], edges: pending.claims, operatorId: 'declarative' }
+        });
+      }
+      if (isBareNo) {
+        const response = 'Understood — I will keep what I already had.';
+        noteObserverReply(response);
+        this.noteAnswerMode('operator');
+        return finish({
+          mode: 'operator',
+          response,
+          operator: { kind: 'compiled-rule', concept: 'feedback', drill: 'feedback', answer: response },
+          provenance: EMPTY_PROVENANCE
+        });
+      }
+    }
+
+    if (!silentPractice && this.lastPendingGuess !== null && (isBareYes || isBareNo)) {
+      this.applyWorldFeedbackToPrior(isBareYes ? 'correct' : 'wrong', utterance.trim());
+      const response = isBareYes
+        ? 'Thank you — I have confirmed and stored that.'
+        : 'Understood — I have noted that is not the case.';
+      noteObserverReply(response);
+      this.noteAnswerMode('operator');
+      return finish({
+        mode: 'operator',
+        response,
+        operator: { kind: 'compiled-rule', concept: 'feedback', drill: 'feedback', answer: response },
+        provenance: EMPTY_PROVENANCE
+      });
+    }
+
     // 0.5 WORLD-FEEDBACK CONFIRMATIONS & BARE REJECTIONS (TASKS #45–46):
     //     explicit confirmation ("yes, that's right", "correct") or bare
     //     rejection ("that's wrong", "no, that is wrong") grades the prior
     //     turn's provenance, promotes corroborated hypotheses / pending
     //     guesses, or weakens the producing edge/rule.
-    const rawFeedback = utterance.trim().toLowerCase().replace(/[.!]+$/, '').trim();
     if (
+      !silentPractice &&
       this.lastSpokenAnswer !== null &&
       /^(?:yes[,\s]+that'?s\s+(?:right|correct)|that'?s\s+(?:right|correct)|that\s+is\s+(?:right|correct)|yes[,\s]+exactly|correct)$/.test(rawFeedback)
     ) {
@@ -1137,7 +1301,9 @@ export class TeacherAgent extends TeacherAgentComposed {
         prior: this.lastSpokenAnswer,
         ruleStore: this.ruleStore,
         compiledRules: this.compiledRules,
-        relations: this.relations()
+        relations: this.relations(),
+        negations: this.negationsList(),
+        denied: deniedFromNegations(this.negations)
       });
       if (verbalized !== null) {
         this.workingMemory.note('observer', verbalized.response);
@@ -1234,10 +1400,77 @@ export class TeacherAgent extends TeacherAgentComposed {
       });
     }
 
-    // 1.58 SCIENCE DECLARATIVES (TASK #103): "<quantity> is measured in <unit>",
-    //      magnitude-range curriculum statements, and explicit unit-equivalence
-    //      teachings enter the observer's own graph / memory bank with provenance.
+    // 1.52 DIRECT QUANTITATIVE PART-COUNT QUERIES & LIVE EXAMPLE-TO-RULE SYNTHESIS (Phase 16B/C):
+    const partCountQuery = parsePartCountQuestion(resolved);
+    if (partCountQuery !== null) {
+      const found = resolvePartCount(
+        partCountQuery.subject,
+        partCountQuery.part,
+        this.session.observer.getMemoryBank().all(),
+        this.relations(),
+        this.negations,
+        deniedFromNegations(this.negations)
+      );
+      if (found !== null) {
+        const pluralOrSing = pluralizePartNoun(found.part, found.count);
+        const viaNote = found.via !== null ? ` (via ${found.via})` : '';
+        const response = `I think ${article(found.subject)} ${found.subject} has ${found.count} ${pluralOrSing}${viaNote}.`;
+        noteObserverReply(response);
+        this.noteAnswerMode('operator');
+        return finish({
+          mode: 'operator',
+          response,
+          operator: { kind: 'compiled-rule', concept: found.subject, drill: 'taught-part-count', answer: response },
+          provenance: {
+            traceIds: found.traceId !== null ? [found.traceId] : [],
+            edges: found.edges,
+            operatorId: 'taught-part-count'
+          }
+        });
+      }
+      const pluralPart = pluralizePartNoun(partCountQuery.part, 2);
+      const askResp = `I do not know how many ${pluralPart} ${article(partCountQuery.subject)} ${partCountQuery.subject} has yet. Could you teach me?`;
+      if (!silentPractice) this.recordGap(utterance);
+      noteObserverReply(askResp);
+      this.noteAnswerMode('ask');
+      return finish({ mode: 'ask', response: askResp, provenance: EMPTY_PROVENANCE });
+    }
+
+    if (!silentPractice && !/\?\s*$/.test(utterance.trim())) {
+      const fnExamples = parseConversationalRuleExamples(utterance);
+      if (fnExamples.length > 0) {
+        const synth = ingestExamplesAndSynthesize(this.ruleStore, this.conversationalRuleExamples, fnExamples);
+        if (synth !== null) {
+          if (synth.adopted) {
+            this.registerLearnedRules(synth.rules);
+            if (synth.drillSlot !== null) this.forgetPendingRuleQuestion(synth.drillSlot);
+            noteObserverReply(synth.response);
+            this.noteAnswerMode('operator');
+            return finish({
+              mode: 'operator',
+              response: synth.response,
+              operator: { kind: 'compiled-rule', concept: synth.displayName, drill: 'induced-rule', answer: synth.response },
+              provenance: {
+                traceIds: [],
+                edges: [],
+                operatorId: 'induced-rule',
+                ruleIds: synth.rules.map((r) => r.id)
+              }
+            });
+          }
+          noteObserverReply(synth.response);
+          this.noteAnswerMode('ask');
+          return finish({ mode: 'ask', response: synth.response, provenance: EMPTY_PROVENANCE });
+        }
+      }
+    }
+
+    // 1.58 SCIENCE & PART-COUNT DECLARATIVES (TASK #103 & Phase 16B): "<quantity> is measured in <unit>",
+    //      magnitude-range curriculum statements, explicit unit-equivalence teachings,
+    //      and quantitative part cardinalities ("An elephant has 4 legs.") enter the
+    //      observer's own graph / memory bank with provenance.
     if (
+      !silentPractice &&
       !/\?\s*$/.test(utterance.trim()) &&
       questionFormOf(resolved) === null &&
       meaningCueOf(resolved) === null &&
@@ -1300,13 +1533,30 @@ export class TeacherAgent extends TeacherAgentComposed {
         if (traceId !== null) {
           const numeric = unitScale.factor.numerator / unitScale.factor.denominator;
           const response = `I think I understand — 1 ${unitScale.fromUnit} is ${numeric} ${unitScale.toUnit}${numeric === 1 ? '' : 's'}.`;
-          this.workingMemory.note('observer', response);
+          noteObserverReply(response);
           this.noteAnswerMode('operator');
           return finish({
             mode: 'operator',
             response,
             operator: { kind: 'compiled-rule', concept: unitScale.fromUnit, drill: 'unit-scale', answer: response },
             provenance: { traceIds: [traceId], edges: [], operatorId: 'unit-scale' }
+          });
+        }
+      }
+
+      const partCount = parseTaughtPartCountSentence(utterance);
+      if (partCount !== null && !NEGATION_NON_SUBJECTS.has(partCount.subject)) {
+        const stored = this.teachPartCount(partCount);
+        if (stored.traceId !== null) {
+          const pluralOrSing = pluralizePartNoun(partCount.part, partCount.count);
+          const response = `I think I understand — ${article(partCount.subject)} ${partCount.subject} has ${partCount.count} ${pluralOrSing}.`;
+          noteObserverReply(response);
+          this.noteAnswerMode('operator');
+          return finish({
+            mode: 'operator',
+            response,
+            operator: { kind: 'compiled-rule', concept: partCount.subject, drill: 'taught-part-count', answer: response },
+            provenance: { traceIds: [stored.traceId], edges: stored.edges, operatorId: 'taught-part-count' }
           });
         }
       }
@@ -1355,6 +1605,10 @@ export class TeacherAgent extends TeacherAgentComposed {
         if (!wasCorrection) {
           for (const claim of parsedClaims) {
             if (this.negationOf(claim.subject, claim.predicate, claim.object) !== null) {
+              this.pendingConflictConfirmation = {
+                claims: parsedClaims.map((c) => ({ subject: c.subject, predicate: c.predicate, object: c.object })),
+                utterance: utterance.trim()
+              };
               const conflictAsk = `I was told earlier that ${claim.subject} does not — is ${article(claim.subject)} ${claim.subject} really ${claim.object}?`;
               this.storeBelief(
                 claim.subject,
@@ -1363,7 +1617,7 @@ export class TeacherAgent extends TeacherAgentComposed {
                 { predicate: claim.predicate, object: claim.object },
                 true
               );
-              this.workingMemory.note('observer', conflictAsk);
+              noteObserverReply(conflictAsk);
               this.noteAnswerMode('ask');
               return finish({ mode: 'ask', response: conflictAsk, provenance: EMPTY_PROVENANCE });
             }
@@ -1378,6 +1632,10 @@ export class TeacherAgent extends TeacherAgentComposed {
                   !isATypeOf(currentRelations, claim.object, parent, deniedSet)
               );
               if (conflictingParent !== undefined) {
+                this.pendingConflictConfirmation = {
+                  claims: parsedClaims.map((c) => ({ subject: c.subject, predicate: c.predicate, object: c.object })),
+                  utterance: utterance.trim()
+                };
                 this.storeBelief(
                   claim.subject,
                   `I was told ${claim.subject} is ${article(conflictingParent)} ${conflictingParent}, and now ${article(claim.object)} ${claim.object} — I should verify which is true.`,
@@ -1386,7 +1644,7 @@ export class TeacherAgent extends TeacherAgentComposed {
                   true
                 );
                 const conflictAsk = `I already have that ${article(claim.subject)} ${claim.subject} is ${article(conflictingParent)} ${conflictingParent} — is ${article(claim.subject)} ${claim.subject} really ${article(claim.object)} ${claim.object}?`;
-                this.workingMemory.note('observer', conflictAsk);
+                noteObserverReply(conflictAsk);
                 this.noteAnswerMode('ask');
                 return finish({ mode: 'ask', response: conflictAsk, provenance: EMPTY_PROVENANCE });
               }
@@ -1784,8 +2042,19 @@ export class TeacherAgent extends TeacherAgentComposed {
     // a number will take for an answer. Found by the word-problems bench
     // once the dialogue corpus was ingested and the creative layer unlocked
     // (docs/TASKS.md #79).
-    const asksToCompute = /\bhow (?:many|much|far|long|old|heavy|tall)\b/i.test(resolved) && /\d/.test(resolved);
-    const groundedQuestion = questionForm !== null || meaningCue !== null || underivableComputation || asksToCompute;
+    const asksToCompute =
+      (/\bhow (?:many|much|far|long|old|heavy|tall)\b/i.test(resolved) && /\d/.test(resolved)) ||
+      /\b(?:solve(?:\s+for)?|calculate|compute|evaluate)\b/i.test(resolved) ||
+      /[0-9xX]\s*=\s*-?[0-9xX]/.test(resolved);
+    const closedThirdPersonPolarOrLogic =
+      /^(?:can|does|did|is|are|was|were|has|have)\s+(?!you\b|we\b|i\b|it\s+going\b|there\s+anything\b)/i.test(resolved.trim()) ||
+      /^if\s+.+\?\s*$/i.test(resolved.trim());
+    const groundedQuestion =
+      questionForm !== null ||
+      meaningCue !== null ||
+      underivableComputation ||
+      asksToCompute ||
+      closedThirdPersonPolarOrLogic;
     // Creative also needs something KNOWN to seed from — a known content
     // word, or a recall whose CUE is the utterance itself (phatic phrases
     // like "how are you" carry no content words yet are taught exchanges
@@ -1855,20 +2124,40 @@ export class TeacherAgent extends TeacherAgentComposed {
     // now, the prior answer failed in the world — weaken its paths and let
     // the re-ask feed the gap. An utterance that now answers correctly
     // (memorized/operator/creative above) never pays the penalty.
-    if (this.previousAnswerFor(resolved) !== undefined) {
+    if (!silentPractice && this.previousAnswerFor(resolved) !== undefined) {
       this.creditReAsk(resolved);
     }
     const gapKey = resolved.trim().toLowerCase();
     const gapKnownBefore = this.gapUtterances.has(gapKey);
-    this.recordGap(utterance);
-    // LEARNED GRADIENT: an already-recorded gap (from BEFORE this utterance)
-    // that still fails is a failed ASK — the observer asked before, was
-    // taught, and still cannot answer. A gap recorded just now is not a
-    // failure — it is the first ask.
-    if (gapKnownBefore) {
-      this.noteBehaviorOutcome('ask', false);
+    if (!silentPractice) {
+      this.recordGap(utterance);
+      if (gapKnownBefore) {
+        this.noteBehaviorOutcome('ask', false);
+      }
     }
     const unknown = unknownInUtterance;
+    const missingStoryPartCount = detectMissingPartCountInStory(
+      resolved,
+      (entity, part) => {
+        const rels = this.relations();
+        const den = deniedFromNegations(this.negations);
+        const parts = rels
+          .filter((r) => r.subject === entity && r.predicate === 'has-part' && !den(r.subject, 'has-part', r.object))
+          .map((r) => r.object);
+        return parts.includes(part) || parts.includes(`${part}s`);
+      },
+      (entity, part) => {
+        const res = resolvePartCount(
+          entity,
+          part,
+          this.session.observer.getMemoryBank().all(),
+          this.relations(),
+          this.negations,
+          deniedFromNegations(this.negations)
+        );
+        return res === null ? null : res.count;
+      }
+    );
     // EPISODIC REFERENCE: when the turn mentions a word the human has
     // DEMONSTRATED failure on (a measured vocabulary fact, retrieved above
     // the spoken-relevance floor), the observer names that memory in its
@@ -1886,7 +2175,9 @@ export class TeacherAgent extends TeacherAgentComposed {
     // deviation meter reads them — a read-about frame is a cited assertion,
     // not an abstention (TASKS.md #17).
     let spokenEdges: AnswerProvenance['edges'] = [];
-    if (spokenStruggle !== undefined) {
+    if (missingStoryPartCount !== null) {
+      question = missingStoryPartCount.ask;
+    } else if (spokenStruggle !== undefined) {
       const subject = spokenStruggle.fact.topics[0];
       question = `I remember you found "${subject}" hard last time — could you teach me about it?`;
     } else if (meaningCue !== null) {
@@ -1915,7 +2206,7 @@ export class TeacherAgent extends TeacherAgentComposed {
     } else {
       question = 'I do not know that yet. Could you teach me?';
     }
-    this.workingMemory.note('observer', question);
+    noteObserverReply(question);
     this.noteAnswerMode('ask');
     return finish({
       mode: 'ask',
@@ -1971,6 +2262,7 @@ export class TeacherAgent extends TeacherAgentComposed {
         this.chaperoneRelations.push({ ...hoisted, tier: 'asserted' });
       }
     }
+    this.chaperoneRelationsEpoch += 1;
     this.invalidateRelations();
     this.maybePersist();
     return result;
@@ -2017,6 +2309,8 @@ export class TeacherAgent extends TeacherAgentComposed {
         true
       );
     }
+    this.chaperoneRelationsEpoch += 1;
+    this.hypothesisEdgesEpoch += 1;
     this.invalidateRelations();
     this.maybePersist();
     return report;

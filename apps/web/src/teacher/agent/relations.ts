@@ -365,6 +365,7 @@ export function RelationsMixin<TBase extends Constructor<TeacherAgentCore & Cros
           accepted += 1;
         }
       }
+      if (accepted > 0) this.chaperoneRelationsEpoch += 1;
 
       for (const conflict of conflicts) {
         const content =
@@ -629,6 +630,7 @@ export function RelationsMixin<TBase extends Constructor<TeacherAgentCore & Cros
       const current = this.edgeSources.get(key) ?? [];
       if (current.includes(sourceClass)) return;
       this.edgeSources.set(key, [...current, sourceClass]);
+      this.edgeSourcesEpoch += 1;
       // M5 (22.4): corroboration PROMOTES a standing hypothesis — the second
       // independent class is exactly the promotion gate.
       this.promoteHypothesisIfCorroborated(subject, predicate, object);
@@ -646,6 +648,7 @@ export function RelationsMixin<TBase extends Constructor<TeacherAgentCore & Cros
       const known = new Set(this.hypothesisEdges.map((r) => edgeKey(r.subject, r.predicate, r.object)));
       const loose = this.extractedLoose();
       const deniedKeys = new Set(this.negations.map((n) => edgeKey(n.subject, n.predicate, n.object)));
+      let addedHyp = false;
       for (const relation of loose) {
         const key = edgeKey(relation.subject, relation.predicate, relation.object);
         if (assertedKeys.has(key) || known.has(key)) continue;
@@ -656,10 +659,13 @@ export function RelationsMixin<TBase extends Constructor<TeacherAgentCore & Cros
         if (this.senseSplit && this.senseAssignment().readingsOf.has(relation.subject)) continue;
         known.add(key);
         this.hypothesisEdges.push({ ...relation, tier: 'hypothesis' });
+        addedHyp = true;
       }
       if (this.hypothesisEdges.length > HYPOTHESIS_EDGE_CAP) {
         this.hypothesisEdges.splice(0, this.hypothesisEdges.length - HYPOTHESIS_EDGE_CAP);
+        addedHyp = true;
       }
+      if (addedHyp) this.hypothesisEdgesEpoch += 1;
     }
 
     /** M5 (22.4): promote a hypothesis whose key has earned ≥ 2 independent
@@ -677,11 +683,13 @@ export function RelationsMixin<TBase extends Constructor<TeacherAgentCore & Cros
       ]);
       if (classes.length < 2) return;
       this.hypothesisEdges.splice(index, 1);
+      this.hypothesisEdgesEpoch += 1;
       const duplicate = this.chaperoneRelations.some(
         (r) => r.subject === subject && r.predicate === predicate && r.object === object
       );
       if (!duplicate) {
         this.chaperoneRelations.push({ ...hypothesis, tier: 'asserted', sourceClasses: classes });
+        this.chaperoneRelationsEpoch += 1;
       }
       this.invalidateRelations();
       this.maybePersist();
@@ -748,6 +756,7 @@ export function RelationsMixin<TBase extends Constructor<TeacherAgentCore & Cros
       const current = this.edgeSources.get(key) ?? [];
       if (!current.includes(sourceClass)) return;
       this.edgeSources.set(key, current.filter((cls) => cls !== sourceClass));
+      this.edgeSourcesEpoch += 1;
       this.invalidateRelations();
     }
 
@@ -783,6 +792,7 @@ export function RelationsMixin<TBase extends Constructor<TeacherAgentCore & Cros
         const current = this.edgeSources.get(key) ?? [];
         if (current.includes('conversation')) continue;
         this.edgeSources.set(key, [...current, 'conversation']);
+        this.edgeSourcesEpoch += 1;
         changed = true;
       }
       if (changed) this.invalidateRelations();
@@ -881,6 +891,7 @@ export function RelationsMixin<TBase extends Constructor<TeacherAgentCore & Cros
       const key = edgeKey(subject, predicate, object);
       const current = (this.edgeConfidence.get(key) ?? 0) + delta;
       this.edgeConfidence.set(key, Math.max(-0.9, current));
+      this.edgeConfidenceEpoch += 1;
       // The overlay is applied at graph-build time — a bump must force a rebuild.
       this.invalidateRelations();
     }
@@ -897,6 +908,7 @@ export function RelationsMixin<TBase extends Constructor<TeacherAgentCore & Cros
         (n) => !(n.subject === subject && n.predicate === predicate && n.object === object)
       );
       this.negations.push({ subject, predicate, object, evidence, origin });
+      this.negationsEpoch += 1;
       if (this.edgeStrengthOf(subject, predicate, object) > 0) {
         this.storeBelief(
           subject,
@@ -933,7 +945,10 @@ export function RelationsMixin<TBase extends Constructor<TeacherAgentCore & Cros
         (n) => !(n.subject === subject && n.predicate === predicate && n.object === object)
       );
       const removed = this.negations.length < before;
-      if (removed) this.maybePersist();
+      if (removed) {
+        this.negationsEpoch += 1;
+        this.maybePersist();
+      }
       return removed;
     }
 

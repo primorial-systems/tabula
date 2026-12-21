@@ -368,6 +368,198 @@ export class CurriculumFeeder {
     report.ms = Date.now() - started;
     return report;
   }
+
+  /**
+   * Cooperative async step (`<= 12 ms` per event-loop slice) so background
+   * server training never stalls live `/api/chat` turns during 1,000-row
+   * dialogue, passage, problem, definition, or relation feeds.
+   */
+  async stepAsync(
+    budget: number,
+    yieldFn: () => Promise<void> = () =>
+      new Promise((resolve) => (typeof setImmediate === 'function' ? setImmediate(resolve) : setTimeout(resolve, 0)))
+  ): Promise<FeedReport | null> {
+    const live = this.sources.filter((source) => this.remaining(source) > 0 || PRACTICE_KINDS.has(source.kind));
+    if (live.length === 0) return null;
+    const source = live[this.turn % live.length];
+    this.turn += 1;
+    return this.feedAsync(source, budget, yieldFn);
+  }
+
+  async feedAsync(
+    source: CurriculumSource,
+    budget: number,
+    yieldFn: () => Promise<void> = () =>
+      new Promise((resolve) => (typeof setImmediate === 'function' ? setImmediate(resolve) : setTimeout(resolve, 0))),
+    sliceBudgetMs = 12
+  ): Promise<FeedReport> {
+    const started = Date.now();
+    const rows = this.rowsOf(source);
+    const isPractice = PRACTICE_KINDS.has(source.kind);
+    let cursor = this.teacher.curriculumCursor(source.id);
+    let wrapped = false;
+    if (isPractice && cursor >= rows.length) {
+      cursor = 0;
+      wrapped = true;
+      this.passes.set(source.id, (this.passes.get(source.id) ?? 0) + 1);
+    }
+    const sliceBudget = isPractice ? Math.min(Math.max(1, Math.floor(budget)), PRACTICE_BUDGET) : Math.max(1, Math.floor(budget));
+    const end = Math.min(rows.length, cursor + sliceBudget);
+    const slice: string[] = [];
+    for (let index = cursor; index < end; index += 1) {
+      if (!isHeldOutRow(index)) slice.push(rows[index]);
+    }
+    const report: FeedReport = {
+      sourceId: source.id,
+      kind: source.kind,
+      rows: end - cursor,
+      skipped: 0,
+      accepted: 0,
+      agreed: 0,
+      denied: 0,
+      negations: 0,
+      wrong: 0,
+      abstained: 0,
+      grown: 0,
+      remaining: rows.length - end,
+      wrapped,
+      pass: (this.passes.get(source.id) ?? 0) + 1,
+      ms: 0
+    };
+
+    let sliceStart = Date.now();
+    const maybeYield = async (): Promise<void> => {
+      if (Date.now() - sliceStart >= sliceBudgetMs) {
+        await yieldFn();
+        sliceStart = Date.now();
+      }
+    };
+
+    switch (source.kind) {
+      case 'relations': {
+        const parsedRows = parseConceptNetJsonl(slice.join('\n'));
+        await maybeYield();
+        const vocabulary = this.deckVocabulary();
+        const toGrow = new Set<string>();
+        for (const row of parsedRows) {
+          const a = row.start.trim();
+          const b = row.end.trim();
+          if (!WORD_SHAPE.test(a) || !WORD_SHAPE.test(b)) continue;
+          if (vocabulary.has(a) && !vocabulary.has(b)) toGrow.add(b);
+          else if (vocabulary.has(b) && !vocabulary.has(a)) toGrow.add(a);
+        }
+        report.grown = this.grow(toGrow, vocabulary, GROWTH_PER_FEED);
+        await maybeYield();
+        const batch = conceptNetToRelations(parsedRows, vocabulary);
+        report.skipped = batch.skipped;
+        // Sub-batch large relation feeds into 250-edge slices so graph/hologram
+        // updates never monopolize the event loop in one synchronous block.
+        const chunkSize = 250;
+        if (batch.relations.length <= chunkSize && batch.negations.length <= chunkSize) {
+          const took = this.teacher.ingestRelationBatch(batch);
+          report.accepted = took.accepted;
+          report.agreed = took.agreed;
+          report.denied = took.denied;
+          report.negations = took.negations;
+        } else {
+          const maxLen = Math.max(batch.relations.length, batch.negations.length);
+          for (let offset = 0; offset < maxLen; offset += chunkSize) {
+            const subBatch = {
+              relations: batch.relations.slice(offset, offset + chunkSize),
+              negations: batch.negations.slice(offset, offset + chunkSize),
+              read: 0,
+              skipped: 0
+            };
+            const took = this.teacher.ingestRelationBatch(subBatch);
+            report.accepted += took.accepted;
+            report.agreed += took.agreed;
+            report.denied += took.denied;
+            report.negations += took.negations;
+            await yieldFn();
+            sliceStart = Date.now();
+          }
+        }
+        break;
+      }
+      case 'definitions': {
+        const definitions: Array<{ word: string; definition: string; example: string }> = [];
+        for (const line of slice) {
+          const row = parseRow<{ word?: unknown; definition?: unknown; example?: unknown }>(line);
+          if (row === null || typeof row.word !== 'string' || typeof row.definition !== 'string') {
+            report.skipped += 1;
+            continue;
+          }
+          definitions.push({ word: row.word.toLowerCase(), definition: row.definition, example: typeof row.example === 'string' ? row.example : '' });
+          await maybeYield();
+        }
+        if (definitions.length > 0) {
+          const vocabulary = this.deckVocabulary();
+          report.grown = this.grow(
+            definitions.map((entry) => entry.word).filter((word) => WORD_SHAPE.test(word)),
+            vocabulary,
+            GROWTH_PER_FEED
+          );
+          await maybeYield();
+          const defChunk = 100;
+          for (let offset = 0; offset < definitions.length; offset += defChunk) {
+            report.accepted += this.teacher.applyDefinitions(definitions.slice(offset, offset + defChunk));
+            await maybeYield();
+          }
+        }
+        report.skipped += definitions.length - report.accepted;
+        break;
+      }
+      case 'dialogue': {
+        for (const line of slice) {
+          const row = parseRow<{ cue?: unknown; response?: unknown }>(line);
+          if (row === null || typeof row.cue !== 'string' || typeof row.response !== 'string') {
+            report.skipped += 1;
+            continue;
+          }
+          if (this.teacher.teachResponse({ cue: row.cue, response: row.response }) !== null) {
+            this.teacher.respond(row.cue);
+            report.accepted += 1;
+          } else {
+            report.skipped += 1;
+          }
+          await maybeYield();
+        }
+        break;
+      }
+      case 'passages': {
+        for (const line of slice) {
+          const row = parseRow<{ title?: unknown; text?: unknown }>(line);
+          if (row === null || typeof row.text !== 'string' || row.text.trim().length === 0) {
+            report.skipped += 1;
+            continue;
+          }
+          const read = this.teacher.readFrom(row.text, `corpus:${typeof row.title === 'string' ? row.title : source.id}`);
+          report.accepted += read.accepted;
+          report.negations += read.negations;
+          await maybeYield();
+        }
+        break;
+      }
+      case 'problems': {
+        for (const line of slice) {
+          const row = parseProblemRow(line);
+          if (row === null) {
+            report.skipped += 1;
+            continue;
+          }
+          const check = checkProblem(this.teacher, row);
+          if (check.verdict === 'correct') report.accepted += 1;
+          else if (check.verdict === 'wrong') report.wrong += 1;
+          else report.abstained += 1;
+          await maybeYield();
+        }
+        break;
+      }
+    }
+    this.teacher.setCurriculumCursor(source.id, end);
+    report.ms = Date.now() - started;
+    return report;
+  }
 }
 
 /** One line for the learning stream. */

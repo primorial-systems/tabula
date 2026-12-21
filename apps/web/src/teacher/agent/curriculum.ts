@@ -101,6 +101,7 @@ export function CurriculumMixin<TBase extends Constructor<TeacherAgentCore & Cro
         added.push({ word, primes });
       }
       if (added.length > 0) {
+        this.grownWordsEpoch += 1;
         // The sparsity neighborhood and the relation graph both index the
         // vocabulary; both re-derive on the next read.
         this.curriculumVocabCache = null;

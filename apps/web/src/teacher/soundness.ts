@@ -269,13 +269,32 @@ function auditOperator(answer: Extract<ChatAnswer, { mode: 'operator' }>, store:
       if (op.drill === 'feedback') {
         return verdict('structural', layer, 'recorded world-feedback confirmation or correction');
       }
-      if (op.drill === 'taught-magnitude' || op.drill === 'unit-scale' || op.drill === 'science-magnitude') {
+      if (op.drill === 'taught-magnitude' || op.drill === 'unit-scale' || op.drill === 'science-magnitude' || op.drill === 'taught-part-count') {
         const ids = answer.provenance.traceIds;
+        if (ids.length === 0 && op.drill === 'taught-part-count' && answer.provenance.edges.length > 0) {
+          const cited = citedEdgesHeld(store, answer.provenance.edges);
+          return cited.ok
+            ? verdict('derived', layer, 'zero part-count derived from held negation edge')
+            : verdict('dangling', layer, `part-count edges missing: ${cited.missing.join('; ')}`);
+        }
         if (ids.length === 0) return verdict('unbacked', layer, `${op.drill} cites no memory traces`);
         const missing = ids.filter((id) => !store.hasTrace(id));
+        if (missing.length > 0) {
+          return verdict('dangling', layer, `science traces missing: ${missing.join(', ')}`);
+        }
+        if (answer.provenance.edges.length > 0) {
+          const cited = citedEdgesHeld(store, answer.provenance.edges);
+          if (!cited.ok) return verdict('dangling', layer, `cited edges missing: ${cited.missing.join('; ')}`);
+        }
+        return verdict('derived', layer, `${ids.length} backing trace(s) held`);
+      }
+      if (op.drill === 'induced-rule') {
+        const ruleIds = answer.provenance.ruleIds ?? [];
+        if (ruleIds.length === 0) return verdict('unbacked', layer, 'induced-rule acknowledgment cites no rewrite rules');
+        const missing = ruleIds.filter((id) => !store.hasRewriteRule(id));
         return missing.length === 0
-          ? verdict('derived', layer, `${ids.length} science trace(s) held`)
-          : verdict('dangling', layer, `science traces missing: ${missing.join(', ')}`);
+          ? verdict('derived', layer, `${ruleIds.length} induced rewrite rule(s) registered`)
+          : verdict('dangling', layer, `induced rewrite rules missing: ${missing.join(', ')}`);
       }
       return store.hasCompiledRule(op.concept, op.drill) ? verdict('derived', layer, `compiled rule ${op.concept}/${op.drill}`) : verdict('dangling', layer, `no compiled rule ${op.concept}/${op.drill}`);
     }

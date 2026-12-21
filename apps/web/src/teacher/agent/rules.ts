@@ -37,6 +37,9 @@ import {
   type StoryWorld
 } from '../rules/story';
 import {
+  resolvePartCount
+} from '../rules/partCounts';
+import {
   deniedFromNegations,
   edgeObjects,
   isATypeOf
@@ -234,6 +237,17 @@ export function RulesMixin<TBase extends Constructor<TeacherAgentCore & CrossFac
           // tiger has legs because a mammal does).
           const parts = edgeObjects(relations, word, 'has-part', denied);
           return parts.includes(part) || parts.includes(`${part}s`);
+        },
+        partCountOf: (word: string, part: string): number | null => {
+          const resolved = resolvePartCount(
+            word,
+            part,
+            this.session.observer.getMemoryBank().all(),
+            this.relations(),
+            this.negations,
+            deniedFromNegations(this.negations)
+          );
+          return resolved === null ? null : resolved.count;
         }
       };
     }
@@ -254,7 +268,7 @@ export function RulesMixin<TBase extends Constructor<TeacherAgentCore & CrossFac
       // both, so the story reader is handed a view of them. It is the same
       // graph, the same denials and the same walk the answer layer uses; a
       // silent store means a decline, exactly as before this existed.
-      const parsed = parseRewritePrompt(utterance, this.storyWorld());
+      const parsed = parseRewritePrompt(utterance, this.storyWorld(), this.ruleStore);
       if (parsed === null) return null;
       const reduction = reduce(this.ruleStore, parsed.term, { fuel: parsed.fuel });
       if (reduction.outcome.status !== 'normal') return { kind: 'underivable' };

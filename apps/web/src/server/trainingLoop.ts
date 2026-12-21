@@ -173,6 +173,33 @@ export class TrainingLoop {
    *  re-asking the same question every cycle. */
   private readonly proposedCues = new Set<string>();
   private feeder: CurriculumFeeder | null = null;
+  private activeInteractiveTurns = 0;
+  private interactiveWaiters: Array<() => void> = [];
+
+  /** Signal that a live user HTTP turn (`/api/chat`, `/api/teach-reply`) is active so background slices yield immediately. */
+  beginInteractiveTurn(): void {
+    this.activeInteractiveTurns += 1;
+  }
+
+  endInteractiveTurn(): void {
+    this.activeInteractiveTurns = Math.max(0, this.activeInteractiveTurns - 1);
+    if (this.activeInteractiveTurns === 0 && this.interactiveWaiters.length > 0) {
+      for (const wake of this.interactiveWaiters.splice(0)) wake();
+    }
+  }
+
+  private async yieldWithPriority(): Promise<void> {
+    await yieldToLoop();
+    if (this.activeInteractiveTurns > 0) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => resolve(), 250);
+        this.interactiveWaiters.push(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+    }
+  }
 
   constructor(
     private readonly teacher: TeacherAgent,
@@ -268,7 +295,7 @@ export class TrainingLoop {
             if (checked.length > 0) this.options.onEvents?.(checked);
             if (controller.signal.aborted) break;
           }
-          await yieldToLoop();
+          await this.yieldWithPriority();
           if (this.proposedCues.size > 400) {
             const keep = 200;
             for (const cue of [...this.proposedCues].slice(0, this.proposedCues.size - keep)) this.proposedCues.delete(cue);
@@ -294,21 +321,21 @@ export class TrainingLoop {
           }
           this.options.onEvents?.(cycle.events.map((event) => fromAutonomousEvent(event, at)));
           if (this.options.pursueGoals !== false && !controller.signal.aborted) {
-            await yieldToLoop();
+            await this.yieldWithPriority();
             const goalEvents = await this.goalStep();
             if (goalEvents.length > 0) this.options.onEvents?.(goalEvents);
           }
           if (this.feeder !== null && feedEvery > 0 && this.stats.cycles % feedEvery === 0 && !controller.signal.aborted) {
-            await yieldToLoop();
-            const fed = this.curriculumStep();
+            await this.yieldWithPriority();
+            const fed = await this.curriculumStepAsync();
             if (fed !== null) this.options.onEvents?.([fed]);
-            await yieldToLoop();
+            await this.yieldWithPriority();
           }
           if (entropyEvery > 0 && this.stats.cycles % entropyEvery === 0 && !controller.signal.aborted) {
-            await yieldToLoop();
+            await this.yieldWithPriority();
             const measured = this.entropyStep();
             if (measured !== null) this.options.onEvents?.([measured]);
-            await yieldToLoop();
+            await this.yieldWithPriority();
           }
           this.options.onCycle?.(this.statistics());
           if (this.options.researchTopics === true && !controller.signal.aborted) {
@@ -383,11 +410,14 @@ export class TrainingLoop {
     }
   }
 
-  /** src/curriculum: one feed from the corpus. Never throws. */
-  private curriculumStep(): LearningEvent | null {
+  /** src/curriculum: cooperative async feed from the corpus (`<= 12 ms` slices). Never throws. */
+  private async curriculumStepAsync(): Promise<LearningEvent | null> {
     if (this.feeder === null) return null;
     try {
-      const report = this.feeder.step(this.options.curriculumBudget ?? CURRICULUM_BUDGET);
+      const report = await this.feeder.stepAsync(
+        this.options.curriculumBudget ?? CURRICULUM_BUDGET,
+        () => this.yieldWithPriority()
+      );
       if (report === null) return null;
       this.stats.curriculumRows += report.rows;
       this.stats.curriculumAccepted += report.accepted;

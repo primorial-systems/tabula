@@ -13,10 +13,12 @@
 
 import type { AnswerProvenance, ChatAnswer, CompiledRule, EdgeRef } from './agent/support';
 import type { OperatorResult } from './operators';
-import type { Relation, RelationPredicate } from './relations';
+import { predicateVerb, type Negation, type Relation, type RelationPredicate } from './relations';
 import type { DSLExpr } from './technical/dsl';
 import type { RuleStore } from './rules/types';
 import { prettyTerm } from './rules/terms';
+import { DivisorHasseLattice } from './hasseLattice';
+import { article } from './textUtils';
 
 export interface PriorTurnRecord {
   readonly utterance: string;
@@ -28,6 +30,8 @@ export interface ProofVerbalizerContext {
   readonly ruleStore: RuleStore;
   readonly compiledRules: readonly CompiledRule[];
   readonly relations: readonly Relation[];
+  readonly negations?: readonly Negation[];
+  readonly denied?: (subject: string, predicate: RelationPredicate, object: string) => boolean;
 }
 
 export interface VerbalizedProof {
@@ -142,11 +146,22 @@ export function expandStoredOperatorEdges(
   return fallbackEdges;
 }
 
-/** True when the raw user utterance asks for derivation/provenance or rule inspection. */
+const STANDALONE_WHY_PATTERN =
+  /^why\s+(can|cannot|can't|cant|is|isn't|isnt|does|doesn't|doesnt)\s+(?:(?:a|an|the)\s+)?([a-z][a-z-]{1,28})\s+(?:(not)\s+)?(?:(have)\s+)?(?:(?:a|an|the)\s+)?([a-z][a-z-]{1,28})\??$/i;
+
+const HOW_RELATED_PATTERN_A =
+  /^how\s+(?:are|is)\s+(?:(?:a|an|the)\s+)?([a-z][a-z-]{1,28})\s+and\s+(?:(?:a|an|the)\s+)?([a-z][a-z-]{1,28})\s+related\??$/i;
+
+const HOW_RELATED_PATTERN_B =
+  /^how\s+is\s+(?:(?:a|an|the)\s+)?([a-z][a-z-]{1,28})\s+related\s+to\s+(?:(?:a|an|the)\s+)?([a-z][a-z-]{1,28})\??$/i;
+
+/** True when the raw user utterance asks for derivation/provenance, rule inspection, or standalone graph proof. */
 export function isProofVerbalizerQuery(rawUtterance: string): boolean {
   const trimmed = rawUtterance.trim().replace(/[.!]+$/, '');
   if (PRIOR_PROOF_PATTERNS.some((p) => p.test(trimmed))) return true;
-  return RULE_INSPECTION_PATTERN.test(trimmed);
+  if (RULE_INSPECTION_PATTERN.test(trimmed)) return true;
+  if (STANDALONE_WHY_PATTERN.test(trimmed)) return true;
+  return HOW_RELATED_PATTERN_A.test(trimmed) || HOW_RELATED_PATTERN_B.test(trimmed);
 }
 
 /** Format a DSL expression concisely without emitting question patterns. */
@@ -521,5 +536,291 @@ export function evaluateProofVerbalizer(
     return verbalizeRuleForFamily(ruleHit[1], ctx.ruleStore, ctx.compiledRules);
   }
 
+  const denied = ctx.denied ?? (() => false);
+  const negations = ctx.negations ?? [];
+
+  const whyHit = STANDALONE_WHY_PATTERN.exec(trimmed);
+  if (whyHit !== null) {
+    return explainStandaloneWhy(whyHit, ctx.relations, negations, denied);
+  }
+
+  const relHit = HOW_RELATED_PATTERN_A.exec(trimmed) ?? HOW_RELATED_PATTERN_B.exec(trimmed);
+  if (relHit !== null) {
+    return explainConceptRelationship(relHit[1].toLowerCase(), relHit[2].toLowerCase(), ctx.relations, denied);
+  }
+
   return null;
+}
+
+function bestConductanceIsAPath(
+  start: string,
+  goal: string,
+  relations: readonly Relation[],
+  denied: (s: string, p: RelationPredicate, o: string) => boolean
+): EdgeRef[] | null {
+  if (start === goal) return [];
+  // Dijkstra over effective series resistance R = Σ 1 / max(0.1, strength) up to 4 hops:
+  const adj = new Map<string, Relation[]>();
+  for (const r of relations) {
+    if (r.predicate === 'is-a' && !denied(r.subject, 'is-a', r.object)) {
+      const list = adj.get(r.subject) ?? [];
+      list.push(r);
+      adj.set(r.subject, list);
+    }
+  }
+  const bestR = new Map<string, number>([[start, 0]]);
+  const prev = new Map<string, { from: string; hop: number }>();
+  const queue: Array<{ node: string; rSum: number; depth: number }> = [{ node: start, rSum: 0, depth: 0 }];
+
+  while (queue.length > 0) {
+    queue.sort((a, b) => a.rSum - b.rSum);
+    const cur = queue.shift()!;
+    if (cur.node === goal) break;
+    if (cur.depth >= 4) continue;
+    if (cur.rSum > (bestR.get(cur.node) ?? Infinity)) continue;
+    for (const edge of adj.get(cur.node) ?? []) {
+      const g = Math.max(0.1, edge.strength ?? 1) * ((edge.sourceClasses?.length ?? 1) >= 2 ? 1.25 : 1);
+      const nextR = cur.rSum + 1 / g;
+      if (nextR < (bestR.get(edge.object) ?? Infinity)) {
+        bestR.set(edge.object, nextR);
+        prev.set(edge.object, { from: cur.node, hop: cur.depth + 1 });
+        queue.push({ node: edge.object, rSum: nextR, depth: cur.depth + 1 });
+      }
+    }
+  }
+
+  if (!bestR.has(goal)) return null;
+  const hops: EdgeRef[] = [];
+  let cur = goal;
+  while (cur !== start) {
+    const step = prev.get(cur);
+    if (step === undefined) return null;
+    hops.push({ subject: step.from, predicate: 'is-a', object: cur });
+    cur = step.from;
+  }
+  hops.reverse();
+  return hops;
+}
+
+function explainStandaloneWhy(
+  match: RegExpExecArray,
+  relations: readonly Relation[],
+  negations: readonly Negation[],
+  denied: (s: string, p: RelationPredicate, o: string) => boolean
+): VerbalizedProof {
+  const aux = match[1].toLowerCase();
+  const subject = match[2].toLowerCase();
+  const explicitNot = match[3] !== undefined;
+  const hasVerb = match[4] !== undefined;
+  const rawObj = match[5].toLowerCase();
+  const isNegatedQuery =
+    explicitNot || aux === 'cannot' || aux === "can't" || aux === 'cant' || aux === "isn't" || aux === 'isnt' || aux === "doesn't" || aux === 'doesnt';
+
+  const candPredicates: RelationPredicate[] =
+    aux.startsWith('can')
+      ? ['capable-of']
+      : hasVerb || aux.startsWith('does')
+        ? ['has-part', 'requires', 'causes']
+        : ['is-a', 'has-property', 'made-of'];
+
+  const objForms = [rawObj];
+  if (rawObj.endsWith('s') && rawObj.length > 3) objForms.push(rawObj.slice(0, -1));
+  else objForms.push(`${rawObj}s`);
+
+  if (isNegatedQuery) {
+    for (const pred of candPredicates) {
+      for (const obj of objForms) {
+        const neg = negations.find((n) => n.subject === subject && n.predicate === pred && n.object === obj);
+        if (neg !== null && neg !== undefined) {
+          // Check if an ancestor actually holds the positive default (explaining exception override!):
+          let overriddenParent: string | null = null;
+          const cited: EdgeRef[] = [{ subject: neg.subject, predicate: neg.predicate, object: neg.object }];
+          for (const r of relations) {
+            if (r.subject === subject && r.predicate === 'is-a' && !denied(subject, 'is-a', r.object)) {
+              if (relations.some((pr) => pr.subject === r.object && pr.predicate === pred && pr.object === obj)) {
+                overriddenParent = r.object;
+                cited.push({ subject, predicate: 'is-a', object: r.object });
+                cited.push({ subject: r.object, predicate: pred, object: obj });
+                break;
+              }
+            }
+          }
+          const overrideClause =
+            overriddenParent !== null
+              ? `, which overrides the general ${overriddenParent} default (${article(subject)} ${subject} is ${article(overriddenParent)} ${overriddenParent}, and ${article(overriddenParent)} ${overriddenParent} ${predicateVerb(pred, obj)} ${obj})`
+              : '';
+          return {
+            subject,
+            abstained: false,
+            provenance: { traceIds: [], edges: cited, operatorId: 'introspection' },
+            response: `Because I hold an explicit exception that ${article(subject)} ${subject} does not (${subject} not-${pred} ${obj})${overrideClause}.`
+          };
+        }
+      }
+    }
+    return {
+      subject,
+      abstained: true,
+      provenance: { traceIds: [], edges: [] },
+      response: `I do not have a stored explanation for why ${article(subject)} ${subject} would not ${rawObj}. Could you teach me?`
+    };
+  }
+
+  // Positive Why query: check direct edge first, then minimum-resistance `is-a` chain + inherited property!
+  for (const pred of candPredicates) {
+    for (const obj of objForms) {
+      if (denied(subject, pred, obj)) continue;
+      if (pred === 'is-a') {
+        const path = bestConductanceIsAPath(subject, obj, relations, denied);
+        if (path !== null && path.length > 0) {
+          const stepsText = path
+            .map((h) => `${article(h.subject)} ${h.subject} is ${article(h.object)} ${h.object}`)
+            .join(', and ');
+          return {
+            subject,
+            abstained: false,
+            provenance: { traceIds: [], edges: path, operatorId: 'introspection' },
+            response: `Because ${stepsText}.`
+          };
+        }
+      }
+
+      const direct = relations.find((r) => r.subject === subject && r.predicate === pred && r.object === obj);
+      if (direct !== undefined) {
+        return {
+          subject,
+          abstained: false,
+          provenance: {
+            traceIds: [],
+            edges: [{ subject: direct.subject, predicate: direct.predicate, object: direct.object }],
+            operatorId: 'introspection'
+          },
+          response: `Because I hold directly that ${article(subject)} ${subject} ${predicateVerb(pred, obj)} ${obj}.`
+        };
+      }
+
+      // Inherited via minimum-resistance `is-a` ancestor holding `(ancestor, pred, obj)`:
+      const holders = relations.filter(
+        (r) => r.predicate === pred && r.object === obj && r.subject !== subject && !denied(r.subject, pred, obj)
+      );
+      let bestChain: { hops: EdgeRef[]; tail: EdgeRef } | null = null;
+      for (const holder of holders) {
+        const hops = bestConductanceIsAPath(subject, holder.subject, relations, denied);
+        if (hops === null || hops.length === 0) continue;
+        if (bestChain === null || hops.length < bestChain.hops.length) {
+          bestChain = { hops, tail: { subject: holder.subject, predicate: pred, object: obj } };
+        }
+      }
+      if (bestChain !== null) {
+        const fullEdges = [...bestChain.hops, bestChain.tail];
+        const chainClauses = [
+          ...bestChain.hops.map((h) => `${article(h.subject)} ${h.subject} is ${article(h.object)} ${h.object}`),
+          `${article(bestChain.tail.subject)} ${bestChain.tail.subject} ${predicateVerb(pred, obj)} ${obj}`
+        ];
+        return {
+          subject,
+          abstained: false,
+          provenance: { traceIds: [], edges: fullEdges, operatorId: 'introspection' },
+          response: `Because ${chainClauses.join(', and ')}.`
+        };
+      }
+    }
+  }
+
+  return {
+    subject,
+    abstained: true,
+    provenance: { traceIds: [], edges: [] },
+    response: `I cannot derive why ${article(subject)} ${subject} would ${rawObj} from what I know yet. Could you teach me?`
+  };
+}
+
+function explainConceptRelationship(
+  a: string,
+  b: string,
+  relations: readonly Relation[],
+  denied: (s: string, p: RelationPredicate, o: string) => boolean
+): VerbalizedProof {
+  if (a === b) {
+    return {
+      subject: a,
+      abstained: false,
+      provenance: { traceIds: [], edges: [], operatorId: 'introspection' },
+      response: `They are the same concept (${a}).`
+    };
+  }
+
+  // 1. Direct typed edge between `a` and `b` in either direction:
+  const directAB = relations.find((r) => r.subject === a && r.object === b && !denied(a, r.predicate, b));
+  if (directAB !== undefined) {
+    return {
+      subject: a,
+      abstained: false,
+      provenance: {
+        traceIds: [],
+        edges: [{ subject: directAB.subject, predicate: directAB.predicate, object: directAB.object }],
+        operatorId: 'introspection'
+      },
+      response: `${article(a)[0].toUpperCase()}${article(a).slice(1)} ${a} ${predicateVerb(directAB.predicate, b)} ${b}.`
+    };
+  }
+  const directBA = relations.find((r) => r.subject === b && r.object === a && !denied(b, r.predicate, a));
+  if (directBA !== undefined) {
+    return {
+      subject: a,
+      abstained: false,
+      provenance: {
+        traceIds: [],
+        edges: [{ subject: directBA.subject, predicate: directBA.predicate, object: directBA.object }],
+        operatorId: 'introspection'
+      },
+      response: `${article(b)[0].toUpperCase()}${article(b).slice(1)} ${b} ${predicateVerb(directBA.predicate, a)} ${a}.`
+    };
+  }
+
+  // 2. Multi-hop `is-a` ancestry (`a` -> `b` or `b` -> `a`):
+  const pathAB = bestConductanceIsAPath(a, b, relations, denied);
+  if (pathAB !== null && pathAB.length > 0) {
+    const desc = pathAB.map((h) => `${article(h.subject)} ${h.subject} is ${article(h.object)} ${h.object}`).join(', and ');
+    return {
+      subject: a,
+      abstained: false,
+      provenance: { traceIds: [], edges: pathAB, operatorId: 'introspection' },
+      response: `${desc[0].toUpperCase()}${desc.slice(1)}.`
+    };
+  }
+  const pathBA = bestConductanceIsAPath(b, a, relations, denied);
+  if (pathBA !== null && pathBA.length > 0) {
+    const desc = pathBA.map((h) => `${article(h.subject)} ${h.subject} is ${article(h.object)} ${h.object}`).join(', and ');
+    return {
+      subject: a,
+      abstained: false,
+      provenance: { traceIds: [], edges: pathBA, operatorId: 'introspection' },
+      response: `${desc[0].toUpperCase()}${desc.slice(1)}.`
+    };
+  }
+
+  // 3. Lowest Common Ancestor in the Hasse taxonomic lattice, ranked by highest Information Content:
+  const lattice = new DivisorHasseLattice(relations, (s, p, o) => denied(s, p as RelationPredicate, o));
+  const lcas = lattice.lowestCommonAncestors(a, b);
+  if (lcas.length > 0) {
+    const bestLca = [...lcas].sort((x, y) => lattice.informationContent(y) - lattice.informationContent(x))[0];
+    const hopsA = bestConductanceIsAPath(a, bestLca, relations, denied) ?? [];
+    const hopsB = bestConductanceIsAPath(b, bestLca, relations, denied) ?? [];
+    if (hopsA.length > 0 && hopsB.length > 0) {
+      return {
+        subject: a,
+        abstained: false,
+        provenance: { traceIds: [], edges: [...hopsA, ...hopsB], operatorId: 'introspection' },
+        response: `Both ${article(a)} ${a} and ${article(b)} ${b} are kinds of ${bestLca} (${a} -> ${hopsA.map((h) => h.object).join(' -> ')}; ${b} -> ${hopsB.map((h) => h.object).join(' -> ')}).`
+      };
+    }
+  }
+
+  return {
+    subject: a,
+    abstained: true,
+    provenance: { traceIds: [], edges: [] },
+    response: `I do not yet hold a path connecting ${a} and ${b}. Could you teach me how they are related?`
+  };
 }

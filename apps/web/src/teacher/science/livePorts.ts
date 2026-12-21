@@ -30,6 +30,7 @@ import { checkCounter } from './checkCounter';
 import { checkMagnitudeOf } from './checkMagnitude';
 import { checkUnits, mul, num, pow, qty, type DimExpr } from './checkUnits';
 import { conjDim, type PowerTerm } from './conjDim';
+import { checkLimits, conjLaw, sayLaw, type LawRow } from './conjLaw';
 import { negatedVerb, proposeInherited } from './conjInherit';
 import {
   conjecture,
@@ -895,6 +896,83 @@ export function evaluateSciencePrompt(
         response: `No — ${verdict.reason}${slipNote}.${tensionNote}`,
         traceIds
       };
+    }
+  }
+
+  // 4. EMPIRICAL TABULAR LAW DISCOVERY (`conj.law` + `check.limits` + Popperian LEE/MDL firewall):
+  //    "What law relates distance and period for (1, 1), (4, 8), (9, 27), (16, 64)?"
+  //    "Find a law for current and voltage: (1, 5), (2, 10), (3, 15)"
+  //    "What law fits x and y within 2% error: (1, 2.01), (2, 3.99), (3, 6.02), (4, 7.98), (5, 10.01)?"
+  if (/\b(?:law|formula|scaling|relationship|equation)\b/i.test(cleaned) && /\(\s*-?\d/.test(cleaned)) {
+    const pairMatches = [...cleaned.matchAll(/\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)/g)];
+    if (pairMatches.length >= 2) {
+      const rows: LawRow[] = [];
+      for (let i = 0; i < pairMatches.length; i += 1) {
+        const rx = exactRationalFromNumber(Number(pairMatches[i][1]));
+        const ry = exactRationalFromNumber(Number(pairMatches[i][2]));
+        if (rx === null || ry === null) break;
+        rows.push({ x: rx, y: ry, label: `row-${i + 1}` });
+      }
+      if (rows.length === pairMatches.length) {
+        const namesMatch = cleaned.match(
+          /\b(?:relates|relating|between|for|fits|connects)\s+(?:the\s+)?([a-z][a-z0-9_-]{0,20})\s+and\s+(?:the\s+)?([a-z][a-z0-9_-]{0,20})\b/i
+        );
+        const xName = namesMatch !== null ? namesMatch[1].toLowerCase() : 'x';
+        const yName = namesMatch !== null ? namesMatch[2].toLowerCase() : 'y';
+
+        const tolMatch = cleaned.match(/\bwithin\s+(\d+(?:\.\d+)?)\s*%\s*(?:error|tolerance)?\b/i);
+        const tolPct = tolMatch !== null ? Number(tolMatch[1]) : 0;
+        const tolerance =
+          tolPct > 0 && Number.isFinite(tolPct) ? exactRationalFromNumber(tolPct / 100) ?? undefined : undefined;
+
+        const proposal = conjLaw(rows, { x: xName, y: yName }, {
+          tolerance,
+          popperianFirewall: true
+        });
+        if (proposal.form === 'none') {
+          return {
+            kind: 'ask',
+            response: `I cannot propose an empirical law for (${xName}, ${yName}) from those ${rows.length} pairs — ${proposal.reason}.`
+          };
+        }
+
+        const limits = checkLimits(proposal, rows);
+        const basisLabels = rows.map(
+          (r) => `(${r.x.numerator / r.x.denominator}, ${r.y.numerator / r.y.denominator})`
+        );
+        const seed = conjecture({
+          id: `conj.law:${xName}:${yName}:${proposal.form}`,
+          claim: sayLaw(proposal),
+          generator: 'conj.law',
+          from: basisLabels,
+          falsifier: `a measured (${xName}, ${yName}) pair outside ${proposal.tolerance === null ? 'exact rational equality' : `the stated ${tolPct}% error band`} refutes "${proposal.text}"`,
+          scope: {
+            within: `across the ${rows.length} measured (${xName}, ${yName}) rows`,
+            outside:
+              limits.verdict === 'survived'
+                ? `extrapolating to extremes (${limits.atZero}; as ${xName} grows, ${limits.atInfinity})`
+                : null
+          }
+        });
+        const checked =
+          limits.verdict === 'refuted'
+            ? retire(seed, 'check.limits', limits.reason)
+            : recordAttempt(seed, {
+                operator: 'check.limits',
+                verdict: limits.verdict === 'survived' ? 'survived' : 'unknown',
+                detail:
+                  limits.verdict === 'survived'
+                    ? `${limits.atZero}; ${limits.atInfinity}`
+                    : limits.reason
+              });
+        return {
+          kind: 'conjecture',
+          response: sayConjecture(checked),
+          conjecture: checked,
+          edges: [],
+          operatorId: 'conj.law'
+        };
+      }
     }
   }
 

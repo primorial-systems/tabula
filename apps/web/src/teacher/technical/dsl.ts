@@ -389,11 +389,11 @@ export function matchArgs(drill: string, prompt: string): DSLValue[] | null {
       return hit === null ? null : [num(hit[1]), num(hit[2])];
     }
     case 'gcf': {
-      const hit = m(new RegExp(`^what is the greatest common factor of ${INTEGER} and ${INTEGER}\\??$`, 'i'));
+      const hit = m(new RegExp(`^what is the (?:greatest common factor|greatest common divisor|gcf|gcd) of ${INTEGER} and ${INTEGER}\\??$`, 'i'));
       return hit === null ? null : [num(hit[1]), num(hit[2])];
     }
     case 'lcm': {
-      const hit = m(new RegExp(`^what is the least common multiple of ${INTEGER} and ${INTEGER}\\??$`, 'i'));
+      const hit = m(new RegExp(`^what is the (?:least common multiple|lcm) of ${INTEGER} and ${INTEGER}\\??$`, 'i'));
       return hit === null ? null : [num(hit[1]), num(hit[2])];
     }
     case 'logic-and': {

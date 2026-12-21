@@ -102,6 +102,13 @@ const MEANING_PLACEHOLDER_TOKENS = new Set([
 
 export function WordLoopMixin<TBase extends Constructor<TeacherAgentCore & CrossFacultyApi>>(Base: TBase) {
   return class WordLoopFaculty extends Base {
+    private lastTeachClock = 0;
+
+    private monotonicTeachNow(): number {
+      const now = Date.now();
+      this.lastTeachClock = now > this.lastTeachClock ? now : this.lastTeachClock + 0.001;
+      return this.lastTeachClock;
+    }
 
     /**
      * P9 wall-clock forgetting: set every trace's strength to the model's
@@ -295,14 +302,15 @@ export function WordLoopMixin<TBase extends Constructor<TeacherAgentCore & Cross
 
       const trace = this.session.storeMemory(lesson, { metadata: { surprise } });
       if (trace !== null) {
+        const taughtNow = this.monotonicTeachNow();
         state.traceId = trace.id;
-        state.taughtAt = Date.now();
+        state.taughtAt = taughtNow;
         // P9: a freshly taught word starts on the surprise-scaled curve and is
         // due for its first review immediately (the auto-loop quizzes right
         // after).
         state.stability = surpriseInitialStability(surprise);
         state.difficulty = FSRS_INITIAL_DIFFICULTY;
-        state.dueAt = Date.now();
+        state.dueAt = taughtNow;
         state.lastIntervalDays = null;
         this.maybePersist();
         return { word: state.word, traceId: trace.id, note: 'stored in the observer\'s memory' };
@@ -351,11 +359,12 @@ export function WordLoopMixin<TBase extends Constructor<TeacherAgentCore & Cross
         .filter((result) => result.trace.metadata?.kind === undefined)
         .map((result) => result.score);
       const surprise = storeSurprise(cueScores);
+      const taughtNow = this.monotonicTeachNow();
       state.traceId = primaryId;
-      state.taughtAt = Date.now();
+      state.taughtAt = taughtNow;
       state.stability = surpriseInitialStability(surprise);
       state.difficulty = FSRS_INITIAL_DIFFICULTY;
-      state.dueAt = Date.now();
+      state.dueAt = taughtNow;
       state.lastIntervalDays = null;
       this.maybePersist();
       return { word: state.word, traceId: primaryId, note: `stored ${readings.length} sense traces in the observer's memory` };

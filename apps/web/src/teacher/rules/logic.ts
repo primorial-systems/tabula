@@ -50,6 +50,47 @@ export const LOGIC_RULES: RewriteRule[] = [
     'logic.affirmed',
     tSym('logic.affirmed', [tSym('all', [tVar('M'), tVar('C')]), tSym('isa', [tVar('N'), tVar('C')])]),
     tLit('no')
+  ),
+  // Phase 16D: Chained hypothetical syllogism, disjunctive syllogism, transitive Barbara, and Celarent:
+  rule(
+    'logic.chain-mp',
+    tSym('logic.chain-mp', [tSym('imp', [tVar('P'), tVar('Q')]), tSym('imp', [tVar('Q'), tVar('R')]), tVar('P')]),
+    tLit('yes')
+  ),
+  rule(
+    'logic.chain-mt',
+    tSym('logic.chain-mt', [tSym('imp', [tVar('P'), tVar('Q')]), tSym('imp', [tVar('Q'), tVar('R')]), tSym('nq', [tVar('R')])]),
+    tLit('no')
+  ),
+  rule(
+    'logic.ds-l',
+    tSym('logic.ds', [tSym('or', [tVar('P'), tVar('Q')]), tSym('nq', [tVar('P')]), tVar('Q')]),
+    tLit('yes')
+  ),
+  rule(
+    'logic.ds-r',
+    tSym('logic.ds', [tSym('or', [tVar('P'), tVar('Q')]), tSym('nq', [tVar('Q')]), tVar('P')]),
+    tLit('yes')
+  ),
+  rule(
+    'logic.barbara-chain',
+    tSym('logic.barbara-chain', [
+      tSym('all', [tVar('A'), tVar('B')]),
+      tSym('all', [tVar('B'), tVar('C')]),
+      tVar('A'),
+      tVar('C')
+    ]),
+    tLit('yes')
+  ),
+  rule(
+    'logic.celarent',
+    tSym('logic.celarent', [
+      tSym('no', [tVar('B'), tVar('C')]),
+      tSym('all', [tVar('A'), tVar('B')]),
+      tVar('A'),
+      tVar('C')
+    ]),
+    tLit('no')
   )
 ]
 
@@ -222,29 +263,83 @@ export function parseLogicDrill(drill: string, prompt: string): Term | null {
       return tSym('bool.not', [fact])
     }
     case 'logic-if': {
-      const sentences = prompt.split('. ').map((sentence) => sentence.replace(/[.?]\s*$/, '').trim())
-      const conditional = sentences[0]?.match(/^if (.+), then (.+)$/i)
-      if (conditional === null) return null
-      const condition = conditional[1] ?? ''
-      const consequence = conditional[2] ?? ''
+      const sentences = prompt
+        .split(/(?<=[.?!])\s+|\.\s+/)
+        .map((sentence) => sentence.replace(/[.?!]\s*$/, '').trim())
+        .filter((sentence) => sentence.length > 0)
+      if (sentences.length < 3) return null
+
+      // Disjunctive Syllogism: "Either P or Q. Not P. Is Q?"
+      const disj = sentences[0]?.match(/^either\s+(.+?)\s+or\s+(.+)$/i)
+      if (disj !== null && sentences.length >= 3) {
+        const left = disj[1].trim()
+        const right = disj[2].trim()
+        const premise = sentences[1]
+        const question = sentences[sentences.length - 1]
+        const negated = /\b(?:not|never|didn't|didnt|doesn't|doesnt|isn't|isnt|wasn't|wasnt|won't|wont)\b/i.test(premise) || /^no\b/i.test(premise)
+        const pTarget = premiseTarget(premise, left, right)
+        const qTarget = premiseTarget(question, left, right)
+        if (negated && pTarget !== null && qTarget !== null && pTarget !== qTarget) {
+          const pTerm = phrase(left)
+          const qTerm = phrase(right)
+          const orTerm = tSym('or', [pTerm, qTerm])
+          if (pTarget === 'condition' && qTarget === 'consequence') {
+            return tSym('logic.ds', [orTerm, tSym('nq', [pTerm]), qTerm])
+          }
+          if (pTarget === 'consequence' && qTarget === 'condition') {
+            return tSym('logic.ds', [orTerm, tSym('nq', [qTerm]), pTerm])
+          }
+        }
+      }
+
+      const parseCond = (s: string | undefined): { cond: string; cons: string } | null => {
+        if (s === undefined) return null
+        const m = s.match(/^if\s+(.+?)(?:,\s*then\s+|,\s+|\s+then\s+)(.+)$/i)
+        return m === null ? null : { cond: m[1].trim(), cons: m[2].trim() }
+      }
+
+      const cond1 = parseCond(sentences[0])
+      if (cond1 === null) return null
+
+      // Chained hypothetical syllogism: "If P, Q. If Q, R. <premise>. <question>?"
+      const cond2 = sentences.length >= 4 ? parseCond(sentences[1]) : null
+      if (cond2 !== null) {
+        const midOverlap = premiseTokens(cond1.cons)
+        const nextCondTokens = premiseTokens(cond2.cond)
+        let shared = 0
+        for (const t of midOverlap) if (nextCondTokens.has(t)) shared += 1
+        if (shared > 0) {
+          const premise = sentences[2]
+          const pTerm = phrase(cond1.cond)
+          const qTerm = phrase(cond1.cons)
+          const rTerm = phrase(cond2.cons)
+          const imp1 = tSym('imp', [pTerm, qTerm])
+          const imp2 = tSym('imp', [qTerm, rTerm])
+          const negated = /\b(?:not|never|didn't|didnt|doesn't|doesnt|isn't|isnt|wasn't|wasnt)\b/i.test(premise) || /^no\b/i.test(premise)
+          const target = premiseTarget(premise, cond1.cond, cond2.cons)
+          if (target === null) return null
+          if (!negated && target === 'condition') return tSym('logic.chain-mp', [imp1, imp2, pTerm])
+          if (negated && target === 'consequence') return tSym('logic.chain-mt', [imp1, imp2, tSym('nq', [rTerm])])
+          return tSym('logic.undetermined', [tSym('imp', [pTerm, rTerm]), negated ? tSym('nq', [target === 'condition' ? pTerm : rTerm]) : rTerm])
+        }
+      }
+
+      const condition = cond1.cond
+      const consequence = cond1.cons
       const statement = sentences[1]
       if (statement === undefined) return null
       const c = phrase(condition)
       const q = phrase(consequence)
       const imp = tSym('imp', [c, q])
-      // The third clause is the premise. It must be read for WHAT it
-      // affirms or denies, not merely whether it contains a negation
-      // (ANALYSIS.md §6 #6: any "not" used to select modus tollens with
-      // nq(consequence) regardless of what was denied, so "It does not
-      // rain. Does the ground get wet?" derived a confident "no" — denying
-      // the antecedent). The four cases:
-      //   affirmed condition   → modus ponens      → yes
-      //   denied consequence   → modus tollens     → no
-      //   denied condition     → undetermined (denying the antecedent)
-      //   affirmed consequence → undetermined (affirming the consequent)
-      const negated = /\bnot\b/i.test(statement) || /^no\b/i.test(statement)
+      const negated =
+        /\b(?:not|never|didn't|didnt|doesn't|doesnt|isn't|isnt|wasn't|wasnt|aren't|arent|weren't|werent)\b/i.test(statement) ||
+        /^no\b/i.test(statement)
       const target = premiseTarget(statement, condition, consequence)
       if (target === null) return null
+      // Verify the final sentence actually asks a question about the complementary clause (when parseable):
+      const finalClause = sentences[sentences.length - 1]
+      const qTarget = sentences.length >= 3 ? premiseTarget(finalClause, condition, consequence) : null
+      if (qTarget !== null && qTarget === target) return null
       if (!negated && target === 'condition') return tSym('logic.mp', [imp, c])
       if (negated && target === 'consequence') return tSym('logic.mt', [imp, tSym('nq', [q])])
       return tSym('logic.undetermined', [imp, negated ? tSym('nq', [target === 'condition' ? c : q]) : q])
@@ -252,21 +347,110 @@ export function parseLogicDrill(drill: string, prompt: string): Term | null {
     case 'syllogism': {
       const m = prompt
         .trim()
-        .match(/^all (.+) are (.+)\. (.+) is (.+)\. (?:is|must) ([a-z]+)(?: be)? ([a-z ]+)\??$/i)
-      if (m === null) return null
-      const members = m[1] ?? ''
-      const category = m[2] ?? ''
-      const name = m[3] ?? ''
-      const member = m[4] ?? ''
-      const object = m[6] ?? ''
-      // Both phrases use the lifted singular so the repeated-variable
-      // equality in the rule patterns resolves ('cats' vs 'a cat' -> 'cat').
-      const all = tSym('all', [phrase(lifted(members)), phrase(lifted(category))])
-      const isa = tSym('isa', [phrase(name), phrase(lifted(member))])
-      if (lifted(object) === lifted(category)) {
-        return tSym('logic.barbara', [all, isa])
+        .match(/^all (.+?) are (.+?)\.\s+([^.]+?) is (.+?)\.\s+(?:is|must) ([a-z]+)(?: be)? ([a-z ]+)\??$/i)
+      if (m !== null && !/^all\s+/i.test(m[3])) {
+        const members = m[1] ?? ''
+        const category = m[2] ?? ''
+        const name = m[3] ?? ''
+        const member = m[4] ?? ''
+        const object = m[6] ?? ''
+        const all = tSym('all', [phrase(lifted(members)), phrase(lifted(category))])
+        const isa = tSym('isa', [phrase(name), phrase(lifted(member))])
+        if (lifted(object) === lifted(category)) {
+          return tSym('logic.barbara', [all, isa])
+        }
+        return tSym('logic.affirmed', [all, isa])
       }
-      return tSym('logic.affirmed', [all, isa])
+
+      // Extended multi-sentence quantified syllogisms:
+      const sents = prompt
+        .trim()
+        .split(/(?<=[.?!])\s+/)
+        .map((s) => s.replace(/[.?!]\s*$/, '').trim())
+        .filter((s) => s.length > 0)
+      if (sents.length >= 3) {
+        // 1. Transitive Barbara: "All A are B. All B are C. [X is an A.] Is X a C? / Are all A C?"
+        const all1 = sents[0].match(/^(?:all|every)\s+(.+?)\s+(?:are|is)\s+(.+)$/i)
+        const all2 = sents[1].match(/^(?:all|every)\s+(.+?)\s+(?:are|is)\s+(.+)$/i)
+        if (all1 !== null && all2 !== null && lifted(all1[2]) === lifted(all2[1])) {
+          const A = phrase(lifted(all1[1]))
+          const B = phrase(lifted(all1[2]))
+          const C = phrase(lifted(all2[2]))
+          const q = sents[sents.length - 1]
+          const askAll = q.match(/^(?:are\s+all|is\s+every|must\s+all)\s+(.+?)\s+(?:be\s+)?(.+)$/i)
+          if (askAll !== null && lifted(askAll[1]) === lifted(all1[1]) && lifted(askAll[2]) === lifted(all2[2])) {
+            return tSym('logic.barbara-chain', [tSym('all', [A, B]), tSym('all', [B, C]), A, C])
+          }
+          if (sents.length >= 4) {
+            const inst = sents[2].match(/^(.+?)\s+is\s+(.+)$/i)
+            const askInst = q.match(/^(?:is|must)\s+(.+?)\s+(?:be\s+)?(.+)$/i)
+            if (
+              inst !== null &&
+              askInst !== null &&
+              inst[1].trim().toLowerCase() === askInst[1].trim().toLowerCase() &&
+              lifted(inst[2]) === lifted(all1[1]) &&
+              lifted(askInst[2]) === lifted(all2[2])
+            ) {
+              return tSym('logic.barbara-chain', [tSym('all', [A, B]), tSym('all', [B, C]), A, C])
+            }
+          }
+        }
+
+        // 2. Celarent / Camestres: "No B are C. All A are B." (or vice versa) -> "Is X a C? / Are any A C?" -> no
+        const noPremise =
+          sents[0].match(/^no\s+(.+?)\s+are\s+(.+)$/i) ?? sents[1].match(/^no\s+(.+?)\s+are\s+(.+)$/i)
+        const allPremise =
+          sents[0].match(/^(?:all|every)\s+(.+?)\s+(?:are|is)\s+(.+)$/i) ??
+          sents[1].match(/^(?:all|every)\s+(.+?)\s+(?:are|is)\s+(.+)$/i)
+        if (noPremise !== null && allPremise !== null) {
+          const noL = lifted(noPremise[1])
+          const noR = lifted(noPremise[2])
+          const sub = lifted(allPremise[1])
+          const mid = lifted(allPremise[2])
+          const excluded = mid === noL ? noR : mid === noR ? noL : null
+          if (excluded !== null) {
+            const q = sents[sents.length - 1]
+            const askAny = q.match(/^(?:are\s+(?:any|all)|is\s+(?:any|every)|can\s+(?:a|an|any))\s+(.+?)\s+(?:be\s+)?(.+)$/i)
+            if (askAny !== null && lifted(askAny[1]) === sub && lifted(askAny[2]) === excluded) {
+              return tSym('logic.celarent', [
+                tSym('no', [phrase(mid), phrase(excluded)]),
+                tSym('all', [phrase(sub), phrase(mid)]),
+                phrase(sub),
+                phrase(excluded)
+              ])
+            }
+            if (sents.length >= 4) {
+              const inst = sents[2].match(/^(.+?)\s+is\s+(.+)$/i)
+              const askInst = q.match(/^(?:is|can|must)\s+(.+?)\s+(?:be\s+)?(.+)$/i)
+              if (
+                inst !== null &&
+                askInst !== null &&
+                inst[1].trim().toLowerCase() === askInst[1].trim().toLowerCase() &&
+                lifted(inst[2]) === sub &&
+                lifted(askInst[2]) === excluded
+              ) {
+                return tSym('logic.celarent', [
+                  tSym('no', [phrase(mid), phrase(excluded)]),
+                  tSym('all', [phrase(sub), phrase(mid)]),
+                  phrase(sub),
+                  phrase(excluded)
+                ])
+              }
+            }
+          }
+        }
+
+        // 3. Invalid undistributed-middle / double-particular fallacy ("Some A are B. Some B are C. Are all/any A C?") -> undetermined:
+        const some1 = sents[0].match(/^some\s+(.+?)\s+are\s+(.+)$/i)
+        const some2 = sents[1].match(/^some\s+(.+?)\s+are\s+(.+)$/i)
+        if (some1 !== null && some2 !== null) {
+          return tSym('logic.undetermined', [
+            tSym('imp', [phrase(lifted(some1[1])), phrase(lifted(some1[2]))]),
+            phrase(lifted(some2[2]))
+          ])
+        }
+      }
+      return null
     }
     default:
       return null

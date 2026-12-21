@@ -96,7 +96,7 @@ export function problemPrompt(row: ProblemRow): string {
 export function checkProblem(teacher: TeacherAgent, row: ProblemRow): ProblemCheck {
   const prompt = problemPrompt(row);
   const expected = numberIn(row.answer);
-  const answer = teacher.chatAnswer(prompt);
+  const answer = teacher.chatAnswer(prompt, { silentPractice: true });
   const ungrounded = answer.mode === 'creative' && answer.grounded === false;
   if (answer.mode === 'decline' || answer.mode === 'ask' || ungrounded) {
     return {
