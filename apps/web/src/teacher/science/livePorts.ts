@@ -642,22 +642,46 @@ export function evaluateSciencePrompt(
   const closedDoesEveryHave = cleaned.match(
     /^(?:does\s+every|do\s+all)\s+([a-z][a-z-]*)\s+have\s+(?:(?:a|an|the)\s+)?([a-z][a-z-]*)$/i
   );
+  const closedAreEvery = cleaned.match(
+    /^(?:is\s+every|are\s+all)\s+([a-z][a-z-]*)\s+(?:(a|an)\s+)?([a-z][a-z-]*)$/i
+  );
 
-  if (openInheritMatch !== null || closedCanEvery !== null || closedDoesEveryHave !== null) {
-    const rawClass = (openInheritMatch?.[1] ?? closedCanEvery?.[1] ?? closedDoesEveryHave![1]).trim();
+  if (
+    openInheritMatch !== null ||
+    closedCanEvery !== null ||
+    closedDoesEveryHave !== null ||
+    closedAreEvery !== null
+  ) {
+    const rawClass = (
+      openInheritMatch?.[1] ??
+      closedCanEvery?.[1] ??
+      closedDoesEveryHave?.[1] ??
+      closedAreEvery![1]
+    ).trim();
     const klass = singularizeClass(rawClass, context.relations);
-    const wantedPredicate: RelationPredicate | null =
-      closedCanEvery !== null ? 'capable-of' : closedDoesEveryHave !== null ? 'has-part' : null;
+    const wantedPredicates: readonly RelationPredicate[] | null =
+      closedCanEvery !== null
+        ? ['capable-of']
+        : closedDoesEveryHave !== null
+          ? ['has-part']
+          : closedAreEvery !== null
+            ? closedAreEvery[2] !== undefined
+              ? ['is-a', 'has-property']
+              : ['has-property', 'is-a']
+            : null;
+    const wantedPredicate: RelationPredicate | null = wantedPredicates?.[0] ?? null;
     const rawObject =
       closedCanEvery !== null
         ? closedCanEvery[2].toLowerCase()
         : closedDoesEveryHave !== null
           ? closedDoesEveryHave[2].trim().toLowerCase()
-          : null;
+          : closedAreEvery !== null
+            ? closedAreEvery[3].trim().toLowerCase()
+            : null;
     const wantedObject: string | null =
       closedCanEvery !== null
         ? rawObject
-        : closedDoesEveryHave !== null && rawObject !== null
+        : rawObject !== null
           ? singularizeClass(rawObject, context.relations)
           : null;
     const acceptableObjects = new Set<string>();
@@ -668,116 +692,118 @@ export function evaluateSciencePrompt(
       denied: context.denied
     });
     const matching =
-      wantedPredicate !== null && acceptableObjects.size > 0
-        ? allProposals.filter((p) => p.predicate === wantedPredicate && acceptableObjects.has(p.object))
+      wantedPredicates !== null && acceptableObjects.size > 0
+        ? allProposals.filter((p) => wantedPredicates.includes(p.predicate) && acceptableObjects.has(p.object))
         : allProposals;
 
     if (matching.length === 0) {
-      // On a closed universal question ("Can all birds fly?", "Do all birds have wings?"),
+      // On a closed universal question ("Can all birds fly?", "Do all birds have wings?", "Are all metals solid?"),
       // `conjInherit` deliberately omits properties already stored as a generic default
       // on `klass` (e.g. `(bird, capable-of, fly)` in ConceptNet) or properties with <3
       // direct instance edges. Run `check.counter` directly so a recorded counterexample
-      // (such as `penguin cannot fly`) immediately refutes the universal!
-      if (wantedPredicate !== null && wantedObject !== null) {
-        for (const objCandidate of acceptableObjects) {
-          const directClassDenial =
-            context.negations.find(
-              (n) => n.subject === klass && n.predicate === wantedPredicate && n.object === objCandidate
-            ) ?? null;
-          const verdict = checkCounter(
-            context.relations,
-            context.negations,
-            { klass, predicate: wantedPredicate, object: objCandidate },
-            context.denied
-          );
-          const classHoldsDirectly = context.relations.some(
-            (r) => r.subject === klass && r.predicate === wantedPredicate && r.object === objCandidate
-          );
+      // (such as `penguin cannot fly` or `mercury is not solid`) immediately refutes the universal!
+      if (wantedPredicates !== null && wantedObject !== null) {
+        for (const candPred of wantedPredicates) {
+          for (const objCandidate of acceptableObjects) {
+            const directClassDenial =
+              context.negations.find(
+                (n) => n.subject === klass && n.predicate === candPred && n.object === objCandidate
+              ) ?? null;
+            const verdict = checkCounter(
+              context.relations,
+              context.negations,
+              { klass, predicate: candPred, object: objCandidate },
+              context.denied
+            );
+            const classHoldsDirectly = context.relations.some(
+              (r) => r.subject === klass && r.predicate === candPred && r.object === objCandidate
+            );
 
-          if (directClassDenial !== null || verdict.verdict === 'refuted') {
-            const citedWitnesses = verdict.supported.slice(0, 6);
-            const basis =
-              citedWitnesses.length > 0 ? citedWitnesses : classHoldsDirectly ? [klass] : [];
-            const verb = predicateVerb(wantedPredicate, objCandidate);
-            const seed = conjecture({
-              id: `conj.inherit:${klass}:${wantedPredicate}:${objCandidate}`,
-              claim: `every ${klass} ${verb} ${objCandidate}`,
-              generator: 'conj.inherit',
-              from: basis,
-              falsifier: `I find a ${klass} that ${negatedVerb(wantedPredicate, objCandidate)} ${objCandidate}`,
-              scope: {
-                within: `about every ${klass}`,
-                outside: null
+            if (directClassDenial !== null || verdict.verdict === 'refuted') {
+              const citedWitnesses = verdict.supported.slice(0, 6);
+              const basis =
+                citedWitnesses.length > 0 ? citedWitnesses : classHoldsDirectly ? [klass] : [];
+              const verb = predicateVerb(candPred, objCandidate);
+              const seed = conjecture({
+                id: `conj.inherit:${klass}:${candPred}:${objCandidate}`,
+                claim: `every ${klass} ${verb} ${objCandidate}`,
+                generator: 'conj.inherit',
+                from: basis,
+                falsifier: `I find a ${klass} that ${negatedVerb(candPred, objCandidate)} ${objCandidate}`,
+                scope: {
+                  within: `about every ${klass}`,
+                  outside: null
+                }
+              });
+              const detail =
+                verdict.verdict === 'refuted'
+                  ? verdict.detail
+                  : `${klass} does not: ${candPred} ${objCandidate} (${directClassDenial!.evidence})`;
+              const refutedClaim = recordAttempt(seed, {
+                operator: 'check.counter',
+                verdict: 'refuted',
+                detail
+              });
+
+              const provenanceEdges: Array<{ subject: string; predicate: RelationPredicate; object: string }> = [];
+              if (classHoldsDirectly) {
+                provenanceEdges.push({ subject: klass, predicate: candPred, object: objCandidate });
               }
-            });
-            const detail =
-              verdict.verdict === 'refuted'
-                ? verdict.detail
-                : `${klass} does not: ${wantedPredicate} ${objCandidate} (${directClassDenial!.evidence})`;
-            const refutedClaim = recordAttempt(seed, {
-              operator: 'check.counter',
-              verdict: 'refuted',
-              detail
-            });
-
-            const provenanceEdges: Array<{ subject: string; predicate: RelationPredicate; object: string }> = [];
-            if (classHoldsDirectly) {
-              provenanceEdges.push({ subject: klass, predicate: wantedPredicate, object: objCandidate });
-            }
-            for (const w of citedWitnesses) {
-              provenanceEdges.push({ subject: w, predicate: 'is-a', object: klass });
-              provenanceEdges.push({ subject: w, predicate: wantedPredicate, object: objCandidate });
-            }
-            if (verdict.verdict === 'refuted') {
-              const counter = verdict.counterexample;
-              provenanceEdges.push({ subject: counter.instance, predicate: 'is-a', object: klass });
-              provenanceEdges.push({ subject: counter.instance, predicate: wantedPredicate, object: objCandidate });
-            } else if (directClassDenial !== null) {
-              provenanceEdges.push({ subject: klass, predicate: wantedPredicate, object: objCandidate });
-            }
-
-            return {
-              kind: 'conjecture',
-              response: sayConjecture(refutedClaim),
-              conjecture: refutedClaim,
-              edges: provenanceEdges,
-              operatorId: 'conj.inherit'
-            };
-          }
-
-          if (classHoldsDirectly && verdict.verdict === 'survived' && verdict.supported.length >= 3) {
-            const citedWitnesses = verdict.supported.slice(0, 6);
-            const verb = predicateVerb(wantedPredicate, objCandidate);
-            const seed = conjecture({
-              id: `conj.inherit:${klass}:${wantedPredicate}:${objCandidate}`,
-              claim: `every ${klass} ${verb} ${objCandidate}`,
-              generator: 'conj.inherit',
-              from: citedWitnesses,
-              falsifier: `I find a ${klass} that ${negatedVerb(wantedPredicate, objCandidate)} ${objCandidate}`,
-              scope: {
-                within: `about every ${klass}, not only the ${verdict.supported.length} I have seen`,
-                outside: null
+              for (const w of citedWitnesses) {
+                provenanceEdges.push({ subject: w, predicate: 'is-a', object: klass });
+                provenanceEdges.push({ subject: w, predicate: candPred, object: objCandidate });
               }
-            });
-            const supportedClaim = recordAttempt(seed, {
-              operator: 'check.counter',
-              verdict: 'survived',
-              detail: verdict.detail
-            });
-            const provenanceEdges: Array<{ subject: string; predicate: RelationPredicate; object: string }> = [
-              { subject: klass, predicate: wantedPredicate, object: objCandidate }
-            ];
-            for (const w of citedWitnesses) {
-              provenanceEdges.push({ subject: w, predicate: 'is-a', object: klass });
-              provenanceEdges.push({ subject: w, predicate: wantedPredicate, object: objCandidate });
+              if (verdict.verdict === 'refuted') {
+                const counter = verdict.counterexample;
+                provenanceEdges.push({ subject: counter.instance, predicate: 'is-a', object: klass });
+                provenanceEdges.push({ subject: counter.instance, predicate: candPred, object: objCandidate });
+              } else if (directClassDenial !== null) {
+                provenanceEdges.push({ subject: klass, predicate: candPred, object: objCandidate });
+              }
+
+              return {
+                kind: 'conjecture',
+                response: sayConjecture(refutedClaim),
+                conjecture: refutedClaim,
+                edges: provenanceEdges,
+                operatorId: 'conj.inherit'
+              };
             }
-            return {
-              kind: 'conjecture',
-              response: sayConjecture(supportedClaim),
-              conjecture: supportedClaim,
-              edges: provenanceEdges,
-              operatorId: 'conj.inherit'
-            };
+
+            if (classHoldsDirectly && verdict.verdict === 'survived' && verdict.supported.length >= 3) {
+              const citedWitnesses = verdict.supported.slice(0, 6);
+              const verb = predicateVerb(candPred, objCandidate);
+              const seed = conjecture({
+                id: `conj.inherit:${klass}:${candPred}:${objCandidate}`,
+                claim: `every ${klass} ${verb} ${objCandidate}`,
+                generator: 'conj.inherit',
+                from: citedWitnesses,
+                falsifier: `I find a ${klass} that ${negatedVerb(candPred, objCandidate)} ${objCandidate}`,
+                scope: {
+                  within: `about every ${klass}, not only the ${verdict.supported.length} I have seen`,
+                  outside: null
+                }
+              });
+              const supportedClaim = recordAttempt(seed, {
+                operator: 'check.counter',
+                verdict: 'survived',
+                detail: verdict.detail
+              });
+              const provenanceEdges: Array<{ subject: string; predicate: RelationPredicate; object: string }> = [
+                { subject: klass, predicate: candPred, object: objCandidate }
+              ];
+              for (const w of citedWitnesses) {
+                provenanceEdges.push({ subject: w, predicate: 'is-a', object: klass });
+                provenanceEdges.push({ subject: w, predicate: candPred, object: objCandidate });
+              }
+              return {
+                kind: 'conjecture',
+                response: sayConjecture(supportedClaim),
+                conjecture: supportedClaim,
+                edges: provenanceEdges,
+                operatorId: 'conj.inherit'
+              };
+            }
           }
         }
       }

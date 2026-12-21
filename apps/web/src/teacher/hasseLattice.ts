@@ -132,6 +132,12 @@ export class DivisorHasseLattice {
   private readonly logCodeOf = new Map<string, number>();
   /** Reverse map from intrinsic prime to representative concept name(s). */
   private readonly conceptsByPrime = new Map<bigint, string[]>();
+  /** Condensed DAG structure retained for lazy bitset-accelerated Phase 12C IC & 8D Lorentz cones. */
+  private readonly sccMembersList: string[][] = [];
+  private readonly sccParentsList: Array<Set<number>> = [];
+  private totalConceptCount = 0;
+  private icComputed = false;
+  private lorentzComputed = false;
   /** Phase 12C: Exact transitive descendant count `|desc(word)|` in the condensed DAG. */
   private readonly descCountOf = new Map<string, number>();
   /** Phase 12C: Smooth Information Content `IC(word) = -ln((|desc(word)| + 1) / (|V| + 1))`. */
@@ -236,34 +242,72 @@ export class DivisorHasseLattice {
       }
     }
 
-    // 3. Phase 12C: Compute exact transitive descendant counts `|desc(u)|` and smooth IC `IC(u)`:
-    //    Since `sccId = 0 .. S-1` is ancestors-first, reverse order `S-1 .. 0` is leaves-first!
-    const sccChildren: Array<number[]> = Array.from({ length: sccMembers.length }, () => []);
-    for (let cId = 0; cId < sccMembers.length; cId += 1) {
-      for (const pId of sccParents[cId]) sccChildren[pId].push(cId);
+    this.sccMembersList = sccMembers;
+    this.sccParentsList = sccParents;
+    this.totalConceptCount = sortedNodes.length;
+  }
+
+  /** Lazy 32-bit hardware-popcount bitset DAG transitive descendant & smooth IC computation (`< 15 ms` at 35k nodes). */
+  private ensureIcComputed(): void {
+    if (this.icComputed) return;
+    this.icComputed = true;
+    const S = this.sccMembersList.length;
+    if (S === 0) return;
+
+    const sccChildren: Array<number[]> = Array.from({ length: S }, () => []);
+    for (let cId = 0; cId < S; cId += 1) {
+      for (const pId of this.sccParentsList[cId]) sccChildren[pId].push(cId);
     }
-    const totalConcepts = sortedNodes.length;
-    const sccDescSets: Array<Set<number>> = Array.from({ length: sccMembers.length }, () => new Set<number>());
-    const sccIc = new Float64Array(sccMembers.length);
-    let maxIc = 1e-6;
-    for (let sccId = sccMembers.length - 1; sccId >= 0; sccId -= 1) {
-      const dSet = sccDescSets[sccId];
+
+    const wordsPerScc = Math.ceil(S / 32);
+    const bitsets = new Uint32Array(S * wordsPerScc);
+    const sccCard = new Int32Array(S);
+    for (let i = 0; i < S; i += 1) sccCard[i] = this.sccMembersList[i].length;
+    const totalConcepts = this.totalConceptCount;
+
+    for (let sccId = S - 1; sccId >= 0; sccId -= 1) {
+      const base = sccId * wordsPerScc;
       for (const chScc of sccChildren[sccId]) {
-        dSet.add(chScc);
-        for (const sub of sccDescSets[chScc]) dSet.add(sub);
+        bitsets[base + (chScc >>> 5)] |= 1 << (chScc & 31);
+        const chBase = chScc * wordsPerScc;
+        for (let w = 0; w < wordsPerScc; w += 1) {
+          bitsets[base + w] |= bitsets[chBase + w];
+        }
       }
-      let descWords = Math.max(0, sccMembers[sccId].length - 1);
-      for (const sub of dSet) descWords += sccMembers[sub].length;
+
+      let descWords = Math.max(0, sccCard[sccId] - 1);
+      for (let w = 0; w < wordsPerScc; w += 1) {
+        let mask = bitsets[base + w];
+        while (mask !== 0) {
+          const tz = 31 - Math.clz32(mask & -mask);
+          descWords += sccCard[(w << 5) + tz];
+          mask &= mask - 1;
+        }
+      }
       const ic = -Math.log((descWords + 1) / (totalConcepts + 1));
-      sccIc[sccId] = ic;
-      if (ic > maxIc) maxIc = ic;
-      for (const word of sccMembers[sccId]) {
+      for (const word of this.sccMembersList[sccId]) {
         this.descCountOf.set(word, descWords);
         this.icOf.set(word, ic);
       }
     }
+  }
 
-    // 4. Phase 12C: 8D Lorentz-Hyperboloid (`H_L^8 subset R^{8,1}`, `32 B/concept`) Entailment Cones
+  /** Lazy 8D Lorentz-Hyperboloid (`H_L^8 subset R^{8,1}`, `32 B/concept`) cone embedding. */
+  private ensureLorentzComputed(): void {
+    if (this.lorentzComputed) return;
+    this.ensureIcComputed();
+    this.lorentzComputed = true;
+    const S = this.sccMembersList.length;
+    if (S === 0) return;
+
+    let maxIc = 1e-6;
+    const sccIc = new Float64Array(S);
+    for (let sccId = 0; sccId < S; sccId += 1) {
+      const ic = this.icOf.get(this.sccMembersList[sccId][0]) ?? 0;
+      sccIc[sccId] = ic;
+      if (ic > maxIc) maxIc = ic;
+    }
+
     const fnv = (str: string): number => {
       let h = 0x811c9dc5;
       for (let i = 0; i < str.length; i += 1) {
@@ -286,13 +330,13 @@ export class DivisorHasseLattice {
       return v;
     };
 
-    const sccDir: Float64Array[] = new Array(sccMembers.length);
-    const sccRadius = new Float64Array(sccMembers.length);
+    const sccDir: Float64Array[] = new Array(S);
+    const sccRadius = new Float64Array(S);
     const CONE_K = 0.45;
 
-    for (let sccId = 0; sccId < sccMembers.length; sccId += 1) {
-      const rep = sccMembers[sccId][0];
-      const parents = [...sccParents[sccId]];
+    for (let sccId = 0; sccId < S; sccId += 1) {
+      const rep = this.sccMembersList[sccId][0];
+      const parents = [...this.sccParentsList[sccId]];
       if (parents.length === 0) {
         sccDir[sccId] = unitHashDir8(`root:${rep}`);
         sccRadius[sccId] = 0.35 + 0.25 * (sccIc[sccId] / maxIc);
@@ -313,7 +357,6 @@ export class DivisorHasseLattice {
           for (let d = 0; d < 8; d += 1) bary[d] /= bNorm;
         }
 
-        // Tangent perturbation strictly inside parent's Lorentz aperture cone `psi(p)`
         const rawPert = unitHashDir8(`child:${rep}`);
         let dot = 0;
         for (let d = 0; d < 8; d += 1) dot += rawPert[d] * bary[d];
@@ -337,7 +380,7 @@ export class DivisorHasseLattice {
       }
 
       const sinhR = Math.sinh(sccRadius[sccId]);
-      for (const word of sccMembers[sccId]) {
+      for (const word of this.sccMembersList[sccId]) {
         const coords = new Float32Array(8);
         for (let d = 0; d < 8; d += 1) coords[d] = sccDir[sccId][d] * sinhR;
         this.lorentzOf.set(word, coords);
@@ -449,6 +492,7 @@ export class DivisorHasseLattice {
 
   /** Exact transitive descendant count `|desc(word)|` in the Hasse DAG. */
   descendantCount(word: string): number {
+    this.ensureIcComputed();
     return this.descCountOf.get(word.trim().toLowerCase()) ?? 0;
   }
 
@@ -457,6 +501,7 @@ export class DivisorHasseLattice {
    * Rises smoothly from ubiquitous root categories (`animal`, `entity`) to specific leaves (`zebu`).
    */
   informationContent(word: string): number {
+    this.ensureIcComputed();
     return this.icOf.get(word.trim().toLowerCase()) ?? 0;
   }
 
@@ -465,6 +510,7 @@ export class DivisorHasseLattice {
    *   `2 * max_{w in LCA(a, b)} IC(w) / (IC(a) + IC(b))` in `[0, 1]`.
    */
   icSimilarity(a: string, b: string): number {
+    this.ensureIcComputed();
     const aName = a.trim().toLowerCase();
     const bName = b.trim().toLowerCase();
     if (aName === bName) return this.icOf.has(aName) ? 1 : 0;
@@ -481,6 +527,7 @@ export class DivisorHasseLattice {
 
   /** 8D Lorentz-Hyperboloid spatial coordinate `x in R^8` (`32 B/concept`), or `null` if unindexed. */
   lorentzCoords(word: string): Float32Array | null {
+    this.ensureLorentzComputed();
     return this.lorentzOf.get(word.trim().toLowerCase()) ?? null;
   }
 

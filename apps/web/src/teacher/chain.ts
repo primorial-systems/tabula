@@ -322,6 +322,8 @@ export interface AnalogyGuess {
  * Never used for `is-a` itself ("a zebu is a cow, cow is an animal" is already
  * exact transitivity; guessing `zebu is-a bird` by analogy would be nonsense).
  */
+const HASSE_CACHE = new WeakMap<readonly Relation[], DivisorHasseLattice>();
+
 export function analogyGuess(
   relations: readonly Relation[],
   subject: string,
@@ -345,36 +347,55 @@ export function analogyGuess(
     `${r.predicate}\u0000${r.object}`;
   const subjectSet = new Set(subjectEdges.map(nonIsAKey));
   const subjectNonIsASet = new Set(subjectEdges.filter((r) => r.predicate !== 'is-a').map(nonIsAKey));
-  const lattice = new DivisorHasseLattice(relations, denied);
+
+  let lazyLattice: DivisorHasseLattice | null = null;
+  const getLattice = (): DivisorHasseLattice => {
+    if (lazyLattice !== null) return lazyLattice;
+    if (denied === NEVER_DENIED) {
+      const hit = HASSE_CACHE.get(relations);
+      if (hit !== undefined) {
+        lazyLattice = hit;
+        return hit;
+      }
+      lazyLattice = new DivisorHasseLattice(relations, denied);
+      HASSE_CACHE.set(relations, lazyLattice);
+      return lazyLattice;
+    }
+    lazyLattice = new DivisorHasseLattice(relations, denied);
+    return lazyLattice;
+  };
 
   let best: (AnalogyGuess & { rankScore: number }) | null = null;
   for (const [peer, peerRaw] of index.bySubject.entries()) {
     if (peer === subject) continue;
-    const peerEdges = peerRaw.filter((r) => !denied(peer, r.predicate, r.object));
-    // Direct shared parent OR multi-hop Lowest Common Ancestor via DivisorHasseLattice.
-    const directShared = peerEdges.find((r) => r.predicate === 'is-a' && subjectParents.includes(r.object));
-    const lcas = directShared !== undefined ? [directShared.object] : lattice.lowestCommonAncestors(subject, peer);
-    const sharedAncestor = lcas.find((anc) => anc !== subject && anc !== peer);
-    if (sharedAncestor === undefined) continue;
+    // Fast O(deg(peer)) target predicate check BEFORE any BigInt LCA or feature-set allocation!
+    // Cuts 35,000 peers on ConceptNet down to only the handful of concepts holding `(predicate, targetObject)`!
+    const matching = peerRaw.find(
+      (r) =>
+        r.predicate === predicate &&
+        (targetObject === null || r.object === targetObject) &&
+        !denied(peer, r.predicate, r.object) &&
+        !denied(subject, predicate, r.object)
+    );
+    if (matching === undefined) continue;
 
-    // Require genuine shared feature bundle:
-    //   - if sharing a direct 1-hop parent: >= 2 total shared edges and Jaccard >= 0.4;
-    //   - if sharing a multi-hop Hasse LCA: >= 2 shared non-is-a features and feature Jaccard >= 0.4.
+    const peerEdges = peerRaw.filter((r) => !denied(peer, r.predicate, r.object));
     const peerSet = new Set(peerEdges.map(nonIsAKey));
     const peerNonIsASet = new Set(peerEdges.filter((r) => r.predicate !== 'is-a').map(nonIsAKey));
     let intersection = 0;
     for (const k of subjectSet) {
       if (peerSet.has(k)) intersection += 1;
     }
+    if (intersection < 2) continue;
+
     let nonIsAIntersection = 0;
     for (const k of subjectNonIsASet) {
       if (peerNonIsASet.has(k)) nonIsAIntersection += 1;
     }
-    if (directShared !== undefined) {
-      if (intersection < 2) continue;
-    } else if (nonIsAIntersection < 2) {
-      continue;
-    }
+
+    const directShared = peerEdges.find((r) => r.predicate === 'is-a' && subjectParents.includes(r.object));
+    if (directShared === undefined && nonIsAIntersection < 2) continue;
+
     const union =
       directShared !== undefined
         ? subjectSet.size + peerSet.size - intersection
@@ -383,13 +404,10 @@ export function analogyGuess(
       union === 0 ? 0 : (directShared !== undefined ? intersection : nonIsAIntersection) / union;
     if (jaccard < 0.4) continue;
 
-    const matching = peerEdges.find(
-      (r) =>
-        r.predicate === predicate &&
-        (targetObject === null || r.object === targetObject) &&
-        !denied(subject, predicate, r.object)
-    );
-    if (matching === undefined) continue;
+    const lattice = getLattice();
+    const lcas = directShared !== undefined ? [directShared.object] : lattice.lowestCommonAncestors(subject, peer);
+    const sharedAncestor = lcas.find((anc) => anc !== subject && anc !== peer);
+    if (sharedAncestor === undefined) continue;
 
     const subjChain = isAPaths(relations, subject, sharedAncestor, denied)[0]?.nodes ?? null;
     const peerChain = isAPaths(relations, peer, sharedAncestor, denied)[0]?.nodes ?? null;
