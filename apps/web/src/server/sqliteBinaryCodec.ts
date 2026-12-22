@@ -19,7 +19,10 @@
  *       arm (4-bit signed nibbles + float32 per-32-dim scale) for storage vs.
  *       sibling-margin ablation benchmarking.
  */
-import { deflateRawSync, inflateRawSync } from 'node:zlib';
+import { promisify } from 'node:util';
+import { deflateRaw, deflateRawSync, inflateRawSync } from 'node:zlib';
+
+const deflateRawAsync = promisify(deflateRaw);
 import { SedenionMemoryField, type SerializedTrace, type SerializedTraceData } from '@primorial/tabula-core';
 
 const MAGIC_B0 = 0x54; // 'T'
@@ -145,6 +148,28 @@ export function encodeJsonBlob(value: unknown): Uint8Array {
     return out;
   }
   const deflated = deflateRawSync(utf8, { level: 1 });
+  const out = new Uint8Array(4 + deflated.byteLength);
+  out[0] = MAGIC_B0;
+  out[1] = MAGIC_B1;
+  out[2] = MAGIC_B2;
+  out[3] = FRAME_DEFLATE_JSON;
+  out.set(deflated, 4);
+  return out;
+}
+
+/** Off-thread libuv worker-pool `TAB0`/`TAB1` encoder so 30+ MB relation arrays never block the HTTP event loop. */
+export async function encodeJsonBlobAsync(value: unknown): Promise<Uint8Array> {
+  const utf8 = Buffer.from(JSON.stringify(value), 'utf8');
+  if (utf8.byteLength < DEFLATE_MIN_BYTES) {
+    const out = new Uint8Array(4 + utf8.byteLength);
+    out[0] = MAGIC_B0;
+    out[1] = MAGIC_B1;
+    out[2] = MAGIC_B2;
+    out[3] = FRAME_RAW_JSON;
+    out.set(utf8, 4);
+    return out;
+  }
+  const deflated = await deflateRawAsync(utf8, { level: 1 });
   const out = new Uint8Array(4 + deflated.byteLength);
   out[0] = MAGIC_B0;
   out[1] = MAGIC_B1;

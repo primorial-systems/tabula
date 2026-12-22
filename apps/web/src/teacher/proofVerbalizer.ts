@@ -563,6 +563,77 @@ export function evaluateProofVerbalizer(
   return null;
 }
 
+const HASSE_LATTICE_CACHE = new WeakMap<readonly Relation[], DivisorHasseLattice>();
+
+function cachedBaseHasseLattice(relations: readonly Relation[]): DivisorHasseLattice {
+  let lat = HASSE_LATTICE_CACHE.get(relations);
+  if (lat === undefined) {
+    lat = new DivisorHasseLattice(relations);
+    HASSE_LATTICE_CACHE.set(relations, lat);
+  }
+  return lat;
+}
+
+function reachableConductanceAncestors4Hop(
+  start: string,
+  relations: readonly Relation[],
+  denied: (s: string, p: RelationPredicate, o: string) => boolean
+): Map<string, { rSum: number; hops: EdgeRef[] }> {
+  const suppressedReverse = suppressedReverseIsAEdges(relations);
+  const adj = new Map<string, Relation[]>();
+  for (const r of relations) {
+    if (
+      r.predicate === 'is-a' &&
+      !suppressedReverse.has(`${r.subject}\u0000${r.object}`) &&
+      !denied(r.subject, 'is-a', r.object)
+    ) {
+      const list = adj.get(r.subject) ?? [];
+      list.push(r);
+      adj.set(r.subject, list);
+    }
+  }
+  const bestR = new Map<string, number>([[start, 0]]);
+  const prev = new Map<string, string>();
+  const queue: Array<{ node: string; rSum: number; depth: number }> = [{ node: start, rSum: 0, depth: 0 }];
+  while (queue.length > 0) {
+    queue.sort((a, b) => a.rSum - b.rSum);
+    const cur = queue.shift()!;
+    if (cur.depth >= 4) continue;
+    if (cur.rSum > (bestR.get(cur.node) ?? Infinity)) continue;
+    for (const edge of adj.get(cur.node) ?? []) {
+      const g = Math.max(0.1, edge.strength ?? 1) * ((edge.sourceClasses?.length ?? 1) >= 2 ? 1.25 : 1);
+      const nextR = cur.rSum + 1 / g;
+      if (nextR < (bestR.get(edge.object) ?? Infinity)) {
+        bestR.set(edge.object, nextR);
+        prev.set(edge.object, cur.node);
+        queue.push({ node: edge.object, rSum: nextR, depth: cur.depth + 1 });
+      }
+    }
+  }
+
+  const out = new Map<string, { rSum: number; hops: EdgeRef[] }>();
+  for (const [node, rSum] of bestR.entries()) {
+    if (node === start) continue;
+    const hops: EdgeRef[] = [];
+    let cur = node;
+    let ok = true;
+    while (cur !== start) {
+      const from = prev.get(cur);
+      if (from === undefined) {
+        ok = false;
+        break;
+      }
+      hops.push({ subject: from, predicate: 'is-a', object: cur });
+      cur = from;
+    }
+    if (ok && hops.length > 0) {
+      hops.reverse();
+      out.set(node, { rSum, hops });
+    }
+  }
+  return out;
+}
+
 function bestConductanceIsAPath(
   start: string,
   goal: string,
@@ -828,21 +899,42 @@ function explainConceptRelationship(
     };
   }
 
-  // 3. Lowest Common Ancestor in the Hasse taxonomic lattice, ranked by highest Information Content:
-  const lattice = new DivisorHasseLattice(relations, (s, p, o) => denied(s, p as RelationPredicate, o));
-  const lcas = lattice.lowestCommonAncestors(a, b);
-  if (lcas.length > 0) {
-    const bestLca = [...lcas].sort((x, y) => lattice.informationContent(y) - lattice.informationContent(x))[0];
-    const hopsA = bestConductanceIsAPath(a, bestLca, relations, denied) ?? [];
-    const hopsB = bestConductanceIsAPath(b, bestLca, relations, denied) ?? [];
-    if (hopsA.length > 0 && hopsB.length > 0) {
-      return {
-        subject: a,
-        abstained: false,
-        provenance: { traceIds: [], edges: [...hopsA, ...hopsB], operatorId: 'introspection' },
-        response: `Both ${article(a)} ${a} and ${article(b)} ${b} are kinds of ${bestLca} (${a} -> ${hopsA.map((h) => h.object).join(' -> ')}; ${b} -> ${hopsB.map((h) => h.object).join(' -> ')}).`
-      };
-    }
+  // 3. Lowest Common Ancestor within the 4-hop conductance cone, ranked by minimal
+  //    specific shared hypernym, shortest combined hop distance, lowest effective
+  //    series resistance, and highest cached Hasse Information Content:
+  const ancA = reachableConductanceAncestors4Hop(a, relations, denied);
+  const ancB = reachableConductanceAncestors4Hop(b, relations, denied);
+  const sharedNodes: string[] = [];
+  for (const cand of ancA.keys()) {
+    if (ancB.has(cand)) sharedNodes.push(cand);
+  }
+  if (sharedNodes.length > 0) {
+    const lattice = cachedBaseHasseLattice(relations);
+    // Prefer Hasse-minimal common ancestors (no strictly more specific shared node `sub` has `sub is-a+ cand`):
+    const lcaSubset = sharedNodes.filter(
+      (cand) => !sharedNodes.some((other) => other !== cand && lattice.isSubkindOf(other, cand))
+    );
+    const pool = lcaSubset.length > 0 ? lcaSubset : sharedNodes;
+    pool.sort((x, y) => {
+      const ax = ancA.get(x)!;
+      const bx = ancB.get(x)!;
+      const ay = ancA.get(y)!;
+      const by = ancB.get(y)!;
+      const hopsDiff = ax.hops.length + bx.hops.length - (ay.hops.length + by.hops.length);
+      if (hopsDiff !== 0) return hopsDiff;
+      const icDiff = lattice.informationContent(y) - lattice.informationContent(x);
+      if (Math.abs(icDiff) > 0.15) return icDiff;
+      return ax.rSum + bx.rSum - (ay.rSum + by.rSum);
+    });
+    const bestLca = pool[0];
+    const hopsA = ancA.get(bestLca)!.hops;
+    const hopsB = ancB.get(bestLca)!.hops;
+    return {
+      subject: a,
+      abstained: false,
+      provenance: { traceIds: [], edges: [...hopsA, ...hopsB], operatorId: 'introspection' },
+      response: `Both ${article(a)} ${a} and ${article(b)} ${b} are kinds of ${bestLca} (${a} -> ${hopsA.map((h) => h.object).join(' -> ')}; ${b} -> ${hopsB.map((h) => h.object).join(' -> ')}).`
+    };
   }
 
   return {

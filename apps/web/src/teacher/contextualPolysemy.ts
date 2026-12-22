@@ -20,6 +20,7 @@ import type {
 } from '@primorial/tabula-core';
 import { ancestors, isATypeOf, type DeniedClaim } from './chain';
 import { isContentWord, tokenizeText } from './context';
+import { DivisorHasseLattice } from './hasseLattice';
 import { stemProceduralToken } from './proceduralMemory';
 import type { Relation, RelationPredicate } from './relations';
 import { parseSenseKey, senseGroupsFor, type SenseAssignment, type SenseReading } from './senseModel';
@@ -49,8 +50,59 @@ interface ParsedContextualQuery {
 
 const CONTEXT_STOPWORDS = new Set([
   'the', 'a', 'an', 'in', 'of', 'for', 'near', 'by', 'at', 'with', 'about',
-  'context', 'domain', 'field', 'term', 'terms', 'sense', 'meaning', 'talking', 'speaking'
+  'context', 'domain', 'field', 'term', 'terms', 'sense', 'meaning', 'talking', 'speaking',
+  'conceptnet', 'corpus', 'curriculum', 'definition'
 ]);
+
+const POLYSEMY_HASSE_CACHE = new WeakMap<readonly Relation[], DivisorHasseLattice>();
+const POLYSEMY_GRAPH_STATS_CACHE = new WeakMap<
+  readonly Relation[],
+  { childCount: Map<string, number>; outDegree: Map<string, number>; bySubject: Map<string, Relation[]> }
+>();
+
+function graphStatsOf(relations: readonly Relation[]) {
+  let cached = POLYSEMY_GRAPH_STATS_CACHE.get(relations);
+  if (cached === undefined) {
+    const childCount = new Map<string, number>();
+    const outDegree = new Map<string, number>();
+    const bySubject = new Map<string, Relation[]>();
+    for (const r of relations) {
+      outDegree.set(r.subject, (outDegree.get(r.subject) ?? 0) + 1);
+      const list = bySubject.get(r.subject);
+      if (list === undefined) bySubject.set(r.subject, [r]);
+      else list.push(r);
+      if (r.predicate === 'is-a') {
+        childCount.set(r.object, (childCount.get(r.object) ?? 0) + 1);
+      }
+    }
+    cached = { childCount, outDegree, bySubject };
+    POLYSEMY_GRAPH_STATS_CACHE.set(relations, cached);
+  }
+  return cached;
+}
+
+function cachedLatticeOf(relations: readonly Relation[]): DivisorHasseLattice {
+  let lat = POLYSEMY_HASSE_CACHE.get(relations);
+  if (lat === undefined) {
+    lat = new DivisorHasseLattice(relations);
+    POLYSEMY_HASSE_CACHE.set(relations, lat);
+  }
+  return lat;
+}
+
+function humanizeReadingGloss(reading: SenseReading): string {
+  const raw = reading.reading.trim();
+  if (
+    raw.length === 0 ||
+    /^conceptnet\b/i.test(raw) ||
+    /^chaperone\b/i.test(raw) ||
+    /^conversation:/i.test(raw)
+  ) {
+    const lead = reading.parents[0] ?? reading.surface;
+    return `${article(lead)} ${lead}`;
+  }
+  return raw;
+}
 
 function contextStemsOf(text: string): string[] {
   const out: string[] = [];
@@ -142,19 +194,27 @@ function buildSenseNeighborhoodStems(
   denied: DeniedClaim,
   wordDefinitions?: (w: string) => string
 ): Set<string> {
-  const bag: string[] = [reading.reading, ...reading.parents];
+  const stats = graphStatsOf(unsplitRelations);
+  const cleanGloss = humanizeReadingGloss(reading);
+  const bag: string[] = [cleanGloss, ...reading.parents];
 
   for (const parent of reading.parents) {
     const def = wordDefinitions?.(parent) ?? '';
     if (def.length > 0) bag.push(def);
     for (const anc of ancestors(unsplitRelations, parent, denied)) {
+      // Skip ultra-broad taxonomic hubs (`thing`, `object`, `place`, `matter`, `entity`) so they don't pollute sense specificity:
+      if (anc !== parent && (stats.childCount.get(anc) ?? 0) > 35) continue;
       bag.push(anc);
-      const ancDef = wordDefinitions?.(anc) ?? '';
-      if (ancDef.length > 0) bag.push(ancDef);
+      if ((stats.childCount.get(anc) ?? 0) <= 20) {
+        const ancDef = wordDefinitions?.(anc) ?? '';
+        if (ancDef.length > 0) bag.push(ancDef);
+      }
     }
-    // Include sibling / feature edges attached to `parent`:
-    for (const r of unsplitRelations) {
-      if (r.subject === parent) bag.push(r.object);
+    // Only include outgoing edges of specific non-hub parents (`<= 25` edges):
+    if ((stats.outDegree.get(parent) ?? 0) <= 25) {
+      for (const r of stats.bySubject.get(parent) ?? []) {
+        bag.push(r.object);
+      }
     }
   }
 
@@ -164,19 +224,19 @@ function buildSenseNeighborhoodStems(
       if (r.subject === reading.key) {
         const parsed = parseSenseKey(r.object);
         bag.push(parsed !== null ? parsed.surface : r.object);
-        if (typeof r.source === 'string') bag.push(r.source);
+        if (typeof r.source === 'string' && !/^conceptnet\b/i.test(r.source)) bag.push(r.source);
       }
     }
   }
 
-  // Include unsplit edges on `reading.surface` whose source mentions one of `reading.parents` or `reading.reading`:
-  for (const r of unsplitRelations) {
-    if (r.subject !== reading.surface) continue;
+  // Include unsplit edges on `reading.surface` whose source mentions one of `reading.parents` or `cleanGloss`:
+  for (const r of stats.bySubject.get(reading.surface) ?? []) {
     const srcLower = (r.source ?? '').toLowerCase();
+    if (/^conceptnet\b/.test(srcLower)) continue;
     if (
       reading.parents.includes(r.object) ||
       reading.parents.some((p) => srcLower.includes(p)) ||
-      (reading.reading.length >= 4 && srcLower.includes(reading.reading.toLowerCase().slice(0, 14)))
+      (cleanGloss.length >= 4 && srcLower.includes(cleanGloss.toLowerCase().slice(0, 14)))
     ) {
       bag.push(r.object);
       if (typeof r.source === 'string') bag.push(r.source);
@@ -219,10 +279,24 @@ export function resolveContextualPolysemy(
 
   if (readings.length < 2) return null;
 
+  const ctxTokens = tokenizeText(parsed.contextPhrase).filter(
+    (t) => !CONTEXT_STOPWORDS.has(t) && isContentWord(t) && stemProceduralToken(t) !== stemProceduralToken(parsed.word)
+  );
   const ctxStems = contextStemsOf(parsed.contextPhrase).filter(
     (s) => s !== stemProceduralToken(parsed.word)
   );
   if (ctxStems.length === 0) return null;
+
+  // Precompute stems of each context word's own definition (`river` -> `natural stream of water flowing over land...`):
+  const ctxDefinitionStems = new Set<string>();
+  for (const cw of ctxTokens) {
+    const cDef = options.definitionOf?.(cw) ?? '';
+    if (cDef.length > 0) {
+      for (const st of contextStemsOf(cDef)) ctxDefinitionStems.add(st);
+    }
+  }
+  const lattice = cachedLatticeOf(options.unsplitRelations);
+  const stats = graphStatsOf(options.unsplitRelations);
 
   let maxContextSupport = 0;
   const candidates: DisambiguationCandidateInput[] = readings.map((reading) => {
@@ -237,8 +311,33 @@ export function resolveContextualPolysemy(
     for (const st of ctxStems) {
       if (neighborhood.has(st)) hits += 1;
     }
+
+    // Reverse definition & Hasse taxonomic coupling (`river`/`water` <-> `slope`/`ridge`/`landform` vs `business`/`funds`):
+    let structuralCoupling = 0;
+    for (const parent of reading.parents) {
+      const pStem = stemProceduralToken(parent);
+      if (ctxDefinitionStems.has(pStem)) structuralCoupling += 0.65;
+      // Specific 1-hop hypernyms of `parent` (`slope -> land/ground`, `business -> organization`):
+      for (const r of stats.bySubject.get(parent) ?? []) {
+        if (r.predicate === 'is-a' && (stats.childCount.get(r.object) ?? 0) <= 45) {
+          if (ctxDefinitionStems.has(stemProceduralToken(r.object))) {
+            structuralCoupling += 0.45;
+          }
+        }
+      }
+      for (const cw of ctxTokens) {
+        const icSim = lattice.icSimilarity(cw, parent);
+        if (icSim >= 0.4) structuralCoupling += 0.75 * icSim;
+        // Direct non-is-a edge between context word and parent:
+        const hasDirectLink =
+          (stats.bySubject.get(cw) ?? []).some((e) => e.object === parent) ||
+          (stats.bySubject.get(parent) ?? []).some((e) => e.object === cw);
+        if (hasDirectLink) structuralCoupling += 0.8;
+      }
+    }
+
     const coverage = hits / ctxStems.length;
-    const contextSupport = hits * 1.2 + coverage;
+    const contextSupport = hits * 1.3 + coverage + structuralCoupling;
     if (contextSupport > maxContextSupport) maxContextSupport = contextSupport;
     const primes = options.senseAssignment?.signatures[reading.key];
     return {
@@ -251,7 +350,8 @@ export function resolveContextualPolysemy(
 
   const decision = options.disambiguator.disambiguate(candidates, { minMargin: 0.06 });
   if (maxContextSupport <= 0 || decision.abstain || decision.winnerId === null) {
-    const named = readings.map((r) => r.reading).join(', or as in ');
+    const uniqueGlosses = [...new Set(readings.map(humanizeReadingGloss))];
+    const named = uniqueGlosses.join(', or as in ');
     return {
       kind: 'ask',
       response: `Even in the context of ${parsed.contextPhrase}, do you mean ${parsed.word} as in ${named}?`
@@ -280,10 +380,14 @@ export function resolveContextualPolysemy(
   if (storedLeadEdge === undefined) return null;
 
   const leadParentSurface = parseSenseKey(storedLeadEdge.object)?.surface ?? storedLeadEdge.object;
+  const winnerGloss = humanizeReadingGloss(winner);
 
   if (parsed.queryKind === 'what-is') {
-    const gloss = winner.reading;
-    const response = `In the context of ${parsed.contextPhrase}, ${article(parsed.word)} ${parsed.word} is ${gloss} (${article(leadParentSurface)} ${leadParentSurface}).`;
+    const parentNote =
+      winnerGloss.toLowerCase() === `${article(leadParentSurface)} ${leadParentSurface}`.toLowerCase()
+        ? ''
+        : ` (${article(leadParentSurface)} ${leadParentSurface})`;
+    const response = `In the context of ${parsed.contextPhrase}, ${article(parsed.word)} ${parsed.word} is ${winnerGloss}${parentNote}.`;
     return {
       kind: 'resolved-is-a',
       subject: storedLeadEdge.subject,
@@ -326,6 +430,6 @@ export function resolveContextualPolysemy(
   // Target belongs to a different sense or is unestablished for the winning sense -> honest disambiguated ask!
   return {
     kind: 'ask',
-    response: `In the context of ${parsed.contextPhrase}, ${article(parsed.word)} ${parsed.word} refers to ${winner.reading} (${article(leadParentSurface)} ${leadParentSurface}) rather than ${article(target)} ${target} — did you mean a different sense of ${parsed.word}?`
+    response: `In the context of ${parsed.contextPhrase}, ${article(parsed.word)} ${parsed.word} refers to ${winnerGloss} (${article(leadParentSurface)} ${leadParentSurface}) rather than ${article(target)} ${target} — did you mean a different sense of ${parsed.word}?`
   };
 }

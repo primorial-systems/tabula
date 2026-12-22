@@ -29,6 +29,7 @@ import {
   decodeJsonBlob,
   decodeTraceBlob,
   encodeJsonBlob,
+  encodeJsonBlobAsync,
   encodeTraceBlob,
   type TraceBinaryEncodingMode
 } from './sqliteBinaryCodec';
@@ -326,16 +327,12 @@ export class SqlitePersistenceStore implements PersistenceStore {
         }
       }
 
-      const keysBlob = encodeJsonBlob(allKeys);
+      const keysBlob = await encodeJsonBlobAsync(allKeys);
       const encodedEntries: Array<[string, Uint8Array | null]> = [];
-      let sliceStart = Date.now();
       for (const k of Object.keys(mergedFields)) {
         const val = mergedFields[k];
-        encodedEntries.push([k, val === undefined ? null : encodeJsonBlob(val)]);
-        if (Date.now() - sliceStart >= 10) {
-          await this.yieldEventLoop();
-          sliceStart = Date.now();
-        }
+        encodedEntries.push([k, val === undefined ? null : await encodeJsonBlobAsync(val)]);
+        await this.yieldEventLoop();
       }
       if (this.closed) return;
 
