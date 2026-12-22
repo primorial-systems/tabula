@@ -1240,9 +1240,9 @@ export class CompactMemoryBank implements MemoryBank {
         }
       }
 
-      // Exact branch-and-bound prune BEFORE 128-float SMF dot product (smfScore <= 1, octScore <= 1):
-      if (useTopK && phW === 0 && topCount === kCap && weightTotal > 0) {
-        if ((smfW + octW + ovW * overlapScore) * invWeightTotal + 1e-12 <= minTopScore) continue;
+      // Exact branch-and-bound prune BEFORE 128-float SMF dot product (smfScore <= 1, octScore <= 1, phaseScore <= 1):
+      if (useTopK && topCount === kCap && weightTotal > 0) {
+        if ((smfW + octW + phW + ovW * overlapScore) * invWeightTotal + 1e-12 <= minTopScore) continue;
       }
 
       // 2. SMF Cosine Score (contiguous stride-128 Float64Array fast path)
@@ -1264,9 +1264,9 @@ export class CompactMemoryBank implements MemoryBank {
         }
       }
 
-      // Early upper-bound skip in top-K mode when phaseTerm is off (`phW === 0`):
-      if (useTopK && phW === 0 && topCount === kCap && weightTotal > 0) {
-        const fastUpper = (smfW * smfScore + ovW * overlapScore + octW) * invWeightTotal;
+      // Exact branch-and-bound prune AFTER SMF dot product (octScore <= 1, phaseScore <= 1):
+      if (useTopK && topCount === kCap && weightTotal > 0) {
+        const fastUpper = (smfW * smfScore + ovW * overlapScore + octW + phW) * invWeightTotal;
         if (fastUpper + 1e-12 <= minTopScore) continue;
       }
 
@@ -1289,6 +1289,12 @@ export class CompactMemoryBank implements MemoryBank {
         else if (oCos < -1) oCos = -1;
         const half = 0.5 * (1 + oCos);
         octScore = half * half;
+      }
+
+      // Exact branch-and-bound prune BEFORE trig phase loop (`phaseScore <= 1`, or `phW === 0` diagnostic):
+      if (useTopK && topCount === kCap && weightTotal > 0) {
+        const prePhaseUpper = (smfW * smfScore + ovW * overlapScore + octW * octScore + phW) * invWeightTotal;
+        if (prePhaseUpper + 1e-12 <= minTopScore) continue;
       }
 
       // 3. Phase Order Parameter (holographicScore) over precomputed sparse arrays
