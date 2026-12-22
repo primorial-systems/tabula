@@ -423,6 +423,212 @@ export function runDrill(teacher: TeacherAgent, concept: TechnicalConcept, round
 }
 
 /**
+ * Cooperative time-sliced variant of `runDrill` for server background
+ * training (`TrainingLoop`): yields back to the event loop every ~10 ms
+ * across training, held-out marking, and rule induction so interactive
+ * `/api/chat` turns preempt background drills immediately.
+ */
+export async function runDrillAsync(
+  teacher: TeacherAgent,
+  concept: TechnicalConcept,
+  round = 0,
+  options: {
+    signal?: AbortSignal;
+    yieldSlice?: () => Promise<void>;
+    sliceBudgetMs?: number;
+  } = {}
+): Promise<DrillResult> {
+  const { yieldSlice, signal } = options;
+  if (yieldSlice === undefined) {
+    return runDrill(teacher, concept, round);
+  }
+  const budgetMs = options.sliceBudgetMs ?? 10;
+  const isAborted = (): boolean => Boolean(signal?.aborted);
+  let sliceStart = performance.now();
+  const maybeYield = async (): Promise<boolean> => {
+    if (isAborted()) return true;
+    if (performance.now() - sliceStart >= budgetMs) {
+      await yieldSlice();
+      sliceStart = performance.now();
+    }
+    return isAborted();
+  };
+
+  const events: AutonomousEvent[] = [];
+  const drill = concept.drill as string;
+  const pool = generateExercises(drill, concept.word, {
+    count: (TRAIN_SIZE + TEST_SIZE) * 2,
+    seed: seedFor(concept.word, round)
+  });
+  const { train, test } = splitExercises(pool);
+  const trainSet = train.slice(0, TRAIN_SIZE);
+  const testSet = test.slice(0, TEST_SIZE);
+
+  if (trainSet.length === 0 || testSet.length === 0 || isAborted()) {
+    if (!isAborted()) {
+      events.push({ role: 'system', text: `no exercises available for ${concept.word}`, meta: 'error' });
+    }
+    return {
+      concept: concept.word,
+      drill,
+      taught: 0,
+      trainAccuracy: 0,
+      testAccuracy: 0,
+      chance: chanceLevel(drill),
+      verdict: 'unlearned',
+      mdl: { instanceBits: 0, ruleBits: 0, compresses: false },
+      trainPrompts: [],
+      testPrompts: [],
+      ruleQuestion: null,
+      events
+    };
+  }
+  events.push({
+    role: 'system',
+    text: `drilling ${concept.word}: ${trainSet.length} taught, ${testSet.length} held out`,
+    meta: 'drill'
+  });
+
+  let taught = 0;
+  for (const exercise of trainSet) {
+    if (await maybeYield()) break;
+    if (teacher.teachResponse({ cue: exercise.prompt, response: exercise.answer }) !== null) {
+      taught += 1;
+      teacher.respond(exercise.prompt);
+    }
+  }
+
+  let trainCorrect = 0;
+  for (const exercise of trainSet) {
+    if (await maybeYield()) break;
+    if (askAndMark(teacher, exercise)) trainCorrect += 1;
+  }
+
+  const generalized: Exercise[] = [];
+  for (const exercise of testSet) {
+    if (await maybeYield()) break;
+    if (askAndMark(teacher, exercise)) generalized.push(exercise);
+  }
+
+  const testCorrect = generalized.length;
+  const trainAccuracy = trainCorrect / trainSet.length;
+  const testAccuracy = testCorrect / testSet.length;
+  const chance = Math.max(chanceLevel(drill), memorizerBaseline(trainSet, testSet));
+
+  let verdict: DrillVerdict =
+    testCorrect >= MIN_INDUCTION_HITS && testAccuracy > chance + INDUCTION_MARGIN
+      ? 'induced'
+      : trainAccuracy >= MEMORIZED_FLOOR
+        ? 'memorized'
+        : 'unlearned';
+
+  const mdl = drillMdl(trainSet, concept.definition);
+
+  for (const exercise of generalized) {
+    if (await maybeYield()) break;
+    teacher.respond(exercise.prompt);
+  }
+
+  for (const exercise of [...trainSet, ...testSet]) teacher.forgetGap(exercise.prompt);
+  await yieldSlice();
+  sliceStart = performance.now();
+
+  let ruleQuestion: string | null = null;
+  let ruleTestAccuracy: number | undefined;
+  let ruleNodes: number | undefined;
+  if (verdict === 'memorized' && !isAborted()) {
+    if (teacher.rewriteInductionEnabled()) {
+      const induced = induceRewriteRules(teacher, concept, drill, trainSet, testSet, chance);
+      await yieldSlice();
+      sliceStart = performance.now();
+      if (induced !== null) {
+        verdict = 'rule-induced';
+        ruleTestAccuracy = induced.testAccuracy;
+        ruleNodes = induced.nodes;
+        events.push({
+          role: 'system',
+          text: `induced a rewrite rule for ${concept.word} (${induced.nodes} bits, held-out ${Math.round(induced.testAccuracy * 100)}%)`,
+          meta: 'drill-induced'
+        });
+      } else if (!isAborted()) {
+        const fallback = induceCompiledRule(teacher, concept, drill, trainSet, testSet, chance);
+        await yieldSlice();
+        sliceStart = performance.now();
+        if (fallback !== null) {
+          verdict = 'rule-induced';
+          ruleTestAccuracy = fallback.testAccuracy;
+          ruleNodes = fallback.nodes;
+          events.push({
+            role: 'system',
+            text: `induced a compiled rule for ${concept.word} (${fallback.nodes} nodes, held-out ${Math.round(fallback.testAccuracy * 100)}%)`,
+            meta: 'drill-induced'
+          });
+        } else {
+          ruleQuestion = ruleQuestionFor(concept);
+          teacher.recordGap(ruleQuestion);
+          teacher.notePendingRuleQuestion(concept.word, drill);
+          events.push({ role: 'observer', text: ruleQuestion, meta: 'curious' });
+        }
+      }
+    } else {
+      const induced = induceCompiledRule(teacher, concept, drill, trainSet, testSet, chance);
+      await yieldSlice();
+      sliceStart = performance.now();
+      if (induced !== null) {
+        verdict = 'rule-induced';
+        ruleTestAccuracy = induced.testAccuracy;
+        ruleNodes = induced.nodes;
+        events.push({
+          role: 'system',
+          text: `induced an executable rule for ${concept.word} (${induced.nodes} nodes, held-out ${Math.round(induced.testAccuracy * 100)}%)`,
+          meta: 'drill-induced'
+        });
+      } else {
+        ruleQuestion = ruleQuestionFor(concept);
+        teacher.recordGap(ruleQuestion);
+        teacher.notePendingRuleQuestion(concept.word, drill);
+        events.push({ role: 'observer', text: ruleQuestion, meta: 'curious' });
+      }
+    }
+  }
+
+  events.push({
+    role: 'observer',
+    text: `${concept.word}: ${Math.round(trainAccuracy * 100)}% on what it was taught, ${Math.round(testAccuracy * 100)}% on unseen (replaying a stored answer would score ${Math.round(chance * 100)}%)`,
+    meta: 'drill'
+  });
+  events.push({
+    role: 'system',
+    text:
+      verdict === 'induced'
+        ? `${concept.word} generalized — it answers exercises it was never shown`
+        : verdict === 'rule-induced'
+          ? `${concept.word} rule acquired — an executable program now answers the family`
+          : verdict === 'memorized'
+            ? `${concept.word} was memorized, not generalized — ${mdl.instanceBits.toFixed(0)} bits of stored instances against ${mdl.ruleBits.toFixed(0)} bits for the rule`
+            : `${concept.word} has not been learned yet`,
+    meta: verdict === 'induced' || verdict === 'rule-induced' ? 'drill-induced' : 'drill-memorized'
+  });
+
+  return {
+    concept: concept.word,
+    drill,
+    taught,
+    trainAccuracy,
+    testAccuracy,
+    chance,
+    verdict,
+    mdl,
+    trainPrompts: trainSet.map((exercise) => exercise.prompt),
+    testPrompts: testSet.map((exercise) => exercise.prompt),
+    ruleQuestion,
+    ruleTestAccuracy,
+    ruleNodes,
+    events
+  };
+}
+
+/**
  * The symbolic induction pass (P2): lift structured args from the taught
  * prompts, enumerate programs consistent with them, gate by MDL (the program
  * must compress the instances) and by the HELD-OUT validation (predictions

@@ -300,7 +300,8 @@ export class TrainingLoop {
             wordsPerCycle: this.options.wordsPerCycle ?? 3,
             reviewsPerCycle: this.options.reviewsPerCycle ?? 2,
             drillCounts: this.drillCounts,
-            proposedCues: this.proposedCues
+            proposedCues: this.proposedCues,
+            yieldSlice: () => this.yieldWithPriority()
           });
           if (controller.signal.aborted) break;
           const at = Date.now();

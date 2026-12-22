@@ -18,9 +18,8 @@ import type {
   CandidateDisambiguatorPort,
   DisambiguationCandidateInput
 } from '@primorial/tabula-core';
-import { ancestors, isATypeOf, type DeniedClaim } from './chain';
+import { isATypeOf, type DeniedClaim } from './chain';
 import { isContentWord, tokenizeText } from './context';
-import { DivisorHasseLattice } from './hasseLattice';
 import { stemProceduralToken } from './proceduralMemory';
 import type { Relation, RelationPredicate } from './relations';
 import { parseSenseKey, senseGroupsFor, type SenseAssignment, type SenseReading } from './senseModel';
@@ -57,12 +56,41 @@ const CONTEXT_STOPWORDS = new Set([
 const GENERIC_DEF_STEMS = new Set([
   'larg', 'small', 'long', 'short', 'high', 'low', 'good', 'bad', 'many', 'much', 'more', 'less',
   'person', 'peopl', 'thing', 'place', 'part', 'form', 'kind', 'type', 'group', 'object',
-  'make', 'made', 'have', 'used', 'someth', 'someon', 'other', 'usual', 'often', 'onli'
+  'make', 'made', 'have', 'used', 'someth', 'someon', 'other', 'usual', 'often', 'onli',
+  'clear', 'room', 'wide', 'occur', 'act', 'unit', 'event', 'arrang', 'rais', 'constitu',
+  'purpos', 'specif', 'relat', 'base', 'area', 'littl', 'contain', 'creat', 'provid'
 ]);
-const POLYSEMY_HASSE_CACHE = new WeakMap<readonly Relation[], DivisorHasseLattice>();
+const COMPOUND_TAILS = ['side', 'bank', 'shore', 'land', 'water', 'stream', 'hill', 'mount', 'slope', 'ridge'] as const;
+
+function expandCompoundStems(token: string): string[] {
+  const base = stemProceduralToken(token);
+  const out = base.length >= 2 ? [base] : [];
+  for (const tail of COMPOUND_TAILS) {
+    if (token.length >= tail.length + 3 && token.endsWith(tail)) {
+      const head = stemProceduralToken(token.slice(0, token.length - tail.length));
+      const tailStem = stemProceduralToken(tail);
+      if (head.length >= 3 && !out.includes(head)) out.push(head);
+      if (tailStem.length >= 3 && !out.includes(tailStem)) out.push(tailStem);
+    }
+  }
+  return out;
+}
+
+function primaryDefinitionClause(def: string): string {
+  const semi = def.indexOf(';');
+  return (semi >= 0 ? def.slice(0, semi) : def).trim();
+}
+
 const POLYSEMY_GRAPH_STATS_CACHE = new WeakMap<
   readonly Relation[],
-  { childCount: Map<string, number>; outDegree: Map<string, number>; bySubject: Map<string, Relation[]> }
+  {
+    childCount: Map<string, number>;
+    outDegree: Map<string, number>;
+    bySubject: Map<string, Relation[]>;
+    isAChildren: Map<string, string[]>;
+    isAParents: Map<string, string[]>;
+    readingsCache: Map<string, SenseReading[]>;
+  }
 >();
 
 function graphStatsOf(relations: readonly Relation[]) {
@@ -71,6 +99,8 @@ function graphStatsOf(relations: readonly Relation[]) {
     const childCount = new Map<string, number>();
     const outDegree = new Map<string, number>();
     const bySubject = new Map<string, Relation[]>();
+    const isAChildren = new Map<string, string[]>();
+    const isAParents = new Map<string, string[]>();
     for (const r of relations) {
       outDegree.set(r.subject, (outDegree.get(r.subject) ?? 0) + 1);
       const list = bySubject.get(r.subject);
@@ -78,21 +108,64 @@ function graphStatsOf(relations: readonly Relation[]) {
       else list.push(r);
       if (r.predicate === 'is-a') {
         childCount.set(r.object, (childCount.get(r.object) ?? 0) + 1);
+        const cList = isAChildren.get(r.object);
+        if (cList === undefined) isAChildren.set(r.object, [r.subject]);
+        else if (!cList.includes(r.subject)) cList.push(r.subject);
+        const pList = isAParents.get(r.subject);
+        if (pList === undefined) isAParents.set(r.subject, [r.object]);
+        else if (!pList.includes(r.object)) pList.push(r.object);
       }
     }
-    cached = { childCount, outDegree, bySubject };
+    cached = {
+      childCount,
+      outDegree,
+      bySubject,
+      isAChildren,
+      isAParents,
+      readingsCache: new Map<string, SenseReading[]>()
+    };
     POLYSEMY_GRAPH_STATS_CACHE.set(relations, cached);
   }
   return cached;
 }
 
-function cachedLatticeOf(relations: readonly Relation[]): DivisorHasseLattice {
-  let lat = POLYSEMY_HASSE_CACHE.get(relations);
-  if (lat === undefined) {
-    lat = new DivisorHasseLattice(relations);
-    POLYSEMY_HASSE_CACHE.set(relations, lat);
+/** Fast O(1)-local 3-hop specific-LCA taxonomic similarity (replaces 1.4s full-graph Hasse build on 80k edges). */
+function localTaxonomicCoupling(
+  stats: ReturnType<typeof graphStatsOf>,
+  a: string,
+  b: string
+): number {
+  if (a === b) return 1.0;
+  const reach = (seed: string): Map<string, number> => {
+    const seen = new Map<string, number>([[seed, 0]]);
+    let frontier = [seed];
+    for (let d = 1; d <= 3 && frontier.length > 0; d += 1) {
+      const next: string[] = [];
+      for (const cur of frontier) {
+        for (const p of stats.isAParents.get(cur) ?? []) {
+          if (!seen.has(p) && (stats.childCount.get(p) ?? 0) <= 40) {
+            seen.set(p, d);
+            next.push(p);
+          }
+        }
+      }
+      frontier = next;
+    }
+    return seen;
+  };
+  const ancA = reach(a);
+  const ancB = reach(b);
+  let best = 0;
+  for (const [node, dA] of ancA) {
+    const dB = ancB.get(node);
+    if (dB === undefined) continue;
+    const fanIn = stats.childCount.get(node) ?? 1;
+    const specificity = 1 / (1 + Math.log2(1 + fanIn));
+    const distDecay = 1 / (1 + 0.35 * (dA + dB));
+    const score = specificity * distDecay;
+    if (score > best) best = score;
   }
-  return lat;
+  return best;
 }
 
 function humanizeReadingGloss(reading: SenseReading): string {
@@ -114,8 +187,9 @@ function contextStemsOf(text: string): string[] {
   for (const tok of tokenizeText(text)) {
     if (CONTEXT_STOPWORDS.has(tok)) continue;
     if (!isContentWord(tok) && tok.length < 3) continue;
-    const st = stemProceduralToken(tok);
-    if (st.length >= 2 && !out.includes(st)) out.push(st);
+    for (const st of expandCompoundStems(tok)) {
+      if (st.length >= 2 && !out.includes(st)) out.push(st);
+    }
   }
   return out;
 }
@@ -203,25 +277,33 @@ function buildSenseNeighborhoodStems(
   const cleanGloss = humanizeReadingGloss(reading);
   const bag: string[] = [cleanGloss, ...reading.parents];
 
-  // Expand only the lead parent + specific low-fan-in parents (`<= 15` is-a children)
-  // so 10-parent ConceptNet union-find clusters do not pull in generic `place`/`area`/`water` noise:
-  const specificParents = reading.parents.filter(
-    (p, idx) => idx === 0 || (stats.childCount.get(p) ?? 0) <= 15
-  );
+  // Expand only the top 1-2 lead specific parents (`<= 12` is-a children)
+  // so 4-10 parent ConceptNet clusters (e.g. auxiliary tail parent `reserve`) do not pull in cross-domain noise:
+  const specificParents = reading.parents
+    .slice(0, 2)
+    .filter((p, idx) => idx === 0 || (stats.childCount.get(p) ?? 0) <= 12);
   for (const parent of specificParents) {
-    const def = wordDefinitions?.(parent) ?? '';
+    const def = primaryDefinitionClause(wordDefinitions?.(parent) ?? '');
     if (def.length > 0) bag.push(def);
-    for (const anc of ancestors(unsplitRelations, parent, denied)) {
-      if (anc !== parent && (stats.childCount.get(anc) ?? 0) > 20) continue;
-      bag.push(anc);
-      if ((stats.childCount.get(anc) ?? 0) <= 12) {
-        const ancDef = wordDefinitions?.(anc) ?? '';
-        if (ancDef.length > 0) bag.push(ancDef);
+    // 1-hop direct parents of `parent` (strictly specific `<= 12` children):
+    for (const r of stats.bySubject.get(parent) ?? []) {
+      if (r.predicate === 'is-a' && !denied(parent, 'is-a', r.object)) {
+        if ((stats.childCount.get(r.object) ?? 0) <= 12) {
+          bag.push(r.object);
+          const ancDef = primaryDefinitionClause(wordDefinitions?.(r.object) ?? '');
+          if (ancDef.length > 0) bag.push(ancDef);
+        }
+      } else if ((stats.outDegree.get(parent) ?? 0) <= 12) {
+        bag.push(r.object);
       }
     }
-    if ((stats.outDegree.get(parent) ?? 0) <= 15) {
-      for (const r of stats.bySubject.get(parent) ?? []) {
-        bag.push(r.object);
+    // 1-hop exemplar `is-a` hyponyms of `parent` (`childCount <= 15`, excluding the polysemous surface word itself!):
+    if ((stats.childCount.get(parent) ?? 0) <= 15) {
+      for (const child of stats.isAChildren.get(parent) ?? []) {
+        if (child === reading.surface || denied(child, 'is-a', parent)) continue;
+        bag.push(child);
+        const childDef = primaryDefinitionClause(wordDefinitions?.(child) ?? '');
+        if (childDef.length > 0) bag.push(childDef);
       }
     }
   }
@@ -280,10 +362,18 @@ export function resolveContextualPolysemy(
   const parsed = parseContextualPolysemyQuery(rawUtterance);
   if (parsed === null) return null;
 
-  const readings: readonly SenseReading[] =
-    options.senseSplit && options.senseAssignment !== null
-      ? (options.senseAssignment.readingsOf.get(parsed.word) ?? [])
-      : senseGroupsFor(options.unsplitRelations, parsed.word, options.denied);
+  const stats = graphStatsOf(options.unsplitRelations);
+  let readings: readonly SenseReading[];
+  if (options.senseSplit && options.senseAssignment !== null) {
+    readings = options.senseAssignment.readingsOf.get(parsed.word) ?? [];
+  } else {
+    let cachedReadings = stats.readingsCache.get(parsed.word);
+    if (cachedReadings === undefined) {
+      cachedReadings = senseGroupsFor(options.unsplitRelations, parsed.word, options.denied);
+      stats.readingsCache.set(parsed.word, cachedReadings);
+    }
+    readings = cachedReadings;
+  }
 
   if (readings.length < 2) return null;
 
@@ -295,52 +385,87 @@ export function resolveContextualPolysemy(
   );
   if (ctxStems.length === 0) return null;
 
-  // Precompute specific content stems of each context word's own definition (`river` -> `natural, stream, water, creek`):
-  const ctxDefinitionStems = new Set<string>();
+  // Precompute specific primary-clause definition stems + 1-hop focused graph neighbor stems
+  // for each context word (`river` -> `natur, stream, water, creek` + 1-hop `canyon, valley, waterfall -> steep, descent`):
+  const ctxBridgeStems = new Set<string>();
+  const targetStem = stemProceduralToken(parsed.word);
   for (const cw of ctxTokens) {
-    const cDef = options.definitionOf?.(cw) ?? '';
+    const cDef = primaryDefinitionClause(options.definitionOf?.(cw) ?? '');
     if (cDef.length > 0) {
       for (const st of contextStemsOf(cDef)) {
-        if (!GENERIC_DEF_STEMS.has(st) && st !== stemProceduralToken(parsed.word)) {
-          ctxDefinitionStems.add(st);
+        if (!GENERIC_DEF_STEMS.has(st) && st !== targetStem) {
+          ctxBridgeStems.add(st);
+        }
+      }
+    }
+    if ((stats.outDegree.get(cw) ?? 0) <= 30) {
+      for (const r of stats.bySubject.get(cw) ?? []) {
+        if (r.object === parsed.word) continue;
+        if (r.predicate === 'is-a' || r.predicate === 'has-part' || r.predicate === 'located-in') {
+          for (const st of contextStemsOf(r.object)) {
+            if (!GENERIC_DEF_STEMS.has(st) && st !== targetStem) ctxBridgeStems.add(st);
+          }
+          if ((stats.outDegree.get(r.object) ?? 0) <= 15) {
+            const nDef = primaryDefinitionClause(options.definitionOf?.(r.object) ?? '');
+            for (const st of contextStemsOf(nDef)) {
+              if (!GENERIC_DEF_STEMS.has(st) && st !== targetStem) ctxBridgeStems.add(st);
+            }
+          }
         }
       }
     }
   }
-  const lattice = cachedLatticeOf(options.unsplitRelations);
-  const stats = graphStatsOf(options.unsplitRelations);
 
-  let maxContextSupport = 0;
-  const candidates: DisambiguationCandidateInput[] = readings.map((reading) => {
-    const neighborhood = buildSenseNeighborhoodStems(
+  const neighborhoods = readings.map((reading) =>
+    buildSenseNeighborhoodStems(
       reading,
       options.unsplitRelations,
       options.senseSplit ? options.activeRelations : null,
       options.denied,
       options.definitionOf
-    );
+    )
+  );
+
+  // Sense-discriminative IDF across the candidate readings so domain-specific bridge stems
+  // (`water`, `stream`, `canyon`, `descent`, `monei`, `commerci`) outweigh stems shared across readings:
+  const bridgeDf = new Map<string, number>();
+  for (const st of ctxBridgeStems) {
+    let df = 0;
+    for (const nb of neighborhoods) {
+      if (nb.has(st)) df += 1;
+    }
+    if (df > 0) bridgeDf.set(st, df);
+  }
+
+  let maxContextSupport = 0;
+  const candidates: DisambiguationCandidateInput[] = readings.map((reading, idx) => {
+    const neighborhood = neighborhoods[idx];
     let hits = 0;
     for (const st of ctxStems) {
       if (neighborhood.has(st)) hits += 1;
     }
 
-    // Specific secondary definition overlap (e.g. `river` definition has `natural` matching `ridge` definition `natural elevation`):
-    let defBridgeHits = 0;
-    for (const st of ctxDefinitionStems) {
-      if (neighborhood.has(st)) defBridgeHits += 1;
+    let defBridgeRaw = 0;
+    let bridgeMatches = 0;
+    for (const [st, df] of bridgeDf) {
+      if (!neighborhood.has(st)) continue;
+      if (readings.length >= 3 && df * 2 > readings.length) continue;
+      const idf = Math.log((readings.length + 1) / (df + 0.5));
+      defBridgeRaw += 0.65 * Math.max(0.25, idf);
+      bridgeMatches += 1;
     }
-    const defBridgeBonus = Math.min(1.8, defBridgeHits * 0.85);
+    const defBridgeBonus = Math.min(4.5, defBridgeRaw);
 
-    // Take MAX (never sum!) across `reading.parents` so senses with 10 clustered ConceptNet parents
-    // do not receive a 10x multi-parent inflation over 1-parent senses (`ridge`, `slope`):
+    // Take MAX (never sum!) across `reading.parents` so senses with multiple clustered ConceptNet parents
+    // do not receive a multi-parent inflation over 1-parent senses (`ridge`, `slope`):
     let bestParentCoupling = 0;
-    for (const parent of reading.parents) {
+    for (const parent of reading.parents.slice(0, 2)) {
       let pScore = 0;
       const pStem = stemProceduralToken(parent);
-      if (ctxDefinitionStems.has(pStem)) pScore += 0.75;
+      if (ctxBridgeStems.has(pStem)) pScore += 0.75;
       for (const cw of ctxTokens) {
-        const icSim = lattice.icSimilarity(cw, parent);
-        if (icSim >= 0.65) pScore = Math.max(pScore, 0.85 * icSim);
+        const taxSim = localTaxonomicCoupling(stats, cw, parent);
+        if (taxSim >= 0.25) pScore = Math.max(pScore, 0.85 * taxSim);
         // Direct non-hub edge between context word and specific parent (`<= 25` outgoing edges):
         if ((stats.outDegree.get(parent) ?? 0) <= 25) {
           const hasDirectLink =
@@ -352,8 +477,31 @@ export function resolveContextualPolysemy(
       if (pScore > bestParentCoupling) bestParentCoupling = pScore;
     }
 
+    const hasAuthoredGloss =
+      reading.reading.trim().length > 0 &&
+      !/^(?:conceptnet|chaperone|conversation:)\b/i.test(reading.reading.trim()) &&
+      reading.reading.trim().toLowerCase() !== `${article(reading.parents[0] ?? '')} ${reading.parents[0] ?? ''}`.toLowerCase();
+    const leadParent = reading.parents[0] ?? '';
+    const isPluralNoiseParent =
+      !hasAuthoredGloss &&
+      leadParent.length > 3 &&
+      leadParent.endsWith('s') &&
+      !leadParent.endsWith('ss') &&
+      !leadParent.endsWith('us') &&
+      !leadParent.endsWith('is');
+
     const coverage = hits / ctxStems.length;
-    const contextSupport = hits * 1.5 + coverage + defBridgeBonus + bestParentCoupling;
+    const concentration =
+      hits + bridgeMatches > 0
+        ? 0.35 * ((hits * 2 + bridgeMatches) / Math.sqrt(Math.max(4, neighborhood.size)))
+        : 0;
+    const corroboratedSenseBonus =
+      hits + bridgeMatches > 0 && hasAuthoredGloss ? 0.65 : 0;
+    const pluralPenalty = isPluralNoiseParent ? -1.4 : 0;
+    const contextSupport = Math.max(
+      0,
+      hits * 1.5 + coverage + defBridgeBonus + bestParentCoupling + concentration + corroboratedSenseBonus + pluralPenalty
+    );
     if (contextSupport > maxContextSupport) maxContextSupport = contextSupport;
     const primes = options.senseAssignment?.signatures[reading.key];
     return {

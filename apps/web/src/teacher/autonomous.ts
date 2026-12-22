@@ -1,6 +1,6 @@
 import type { TeacherAgent } from './TeacherAgent';
 import type { Chaperone, SemanticGrader } from './chaperone';
-import { nextDrillConcept, runDrill, proposeRuleForConcept, type DrillResult } from './technical/drill';
+import { nextDrillConcept, runDrill, runDrillAsync, proposeRuleForConcept, type DrillResult } from './technical/drill';
 import { CHECKABLE_CONCEPTS } from './technical';
 import { tokenizeText } from './context';
 import { computeDrives } from './drives';
@@ -109,11 +109,14 @@ export async function runAutonomousCycle(
     round?: number;
     wordsPerCycle?: number;
     reviewsPerCycle?: number;
+    /** Optional cooperative priority yield so interactive HTTP turns preempt background training. */
+    yieldSlice?: () => Promise<void>;
   } = {}
 ): Promise<AutonomousCycleResult> {
   const events: AutonomousEvent[] = [];
   const wordsPerCycle = options.wordsPerCycle ?? WORDS_PER_CYCLE;
   const reviewsPerCycle = options.reviewsPerCycle ?? REVIEWS_PER_CYCLE;
+  const yieldSlice = options.yieldSlice;
   let phrasesTaught = 0;
   let wordsTaught = 0;
   let wordsReviewed = 0;
@@ -162,6 +165,8 @@ export async function runAutonomousCycle(
 
   // 2. NEW WORD LESSONS — the curriculum grows each cycle.
   for (let i = 0; i < wordsPerCycle; i += 1) {
+    if (signal?.aborted === true) break;
+    if (yieldSlice !== undefined) await yieldSlice();
     const next = teacher.nextNewWord();
     if (next === null) break;
     const result = teacher.teach(next);
@@ -174,7 +179,8 @@ export async function runAutonomousCycle(
   // 2.5 SCIENCE MAGNITUDE CURRICULUM (TASK #103): once the measurement strand's
   //     `magnitude` concept is learned, ingest one `TAUGHT_MAGNITUDES` sentence
   //     per cycle into memory with provenance instead of reading it from a constant.
-  if (teacher.tryState('magnitude')?.traceId != null) {
+  if (teacher.tryState('magnitude')?.traceId != null && signal?.aborted !== true) {
+    if (yieldSlice !== undefined) await yieldSlice();
     const taughtMag = teacher.teachNextCurriculumMagnitude();
     if (taughtMag !== null) {
       phrasesTaught += 1;
@@ -193,6 +199,8 @@ export async function runAutonomousCycle(
   //    cold-quizzed as a failure (a blank answer used to inflate difficulty
   //    and shrink stability for a word the observer never met).
   for (let i = 0; i < reviewsPerCycle; i += 1) {
+    if (signal?.aborted === true) break;
+    if (yieldSlice !== undefined) await yieldSlice();
     const due = teacher.nextReview();
     if (due === null) break;
     if (teacher.recallStrengthOf(due) === null) continue; // never taught — skip
@@ -212,10 +220,18 @@ export async function runAutonomousCycle(
   //    verdict feeds the teacher's weak-drill signal (concepts that keep
   //    failing drills stay on the lesson queue), and concepts with failure
   //    streaks are drilled before the least-recently-drilled.
+  if (yieldSlice !== undefined) await yieldSlice();
   const drillCounts = options.drillCounts ?? new Map<string, number>();
-  const concept = nextDrillConcept(teacher, drillCounts, new Map(Object.entries(teacher.drillFailuresSnapshot())));
+  const concept =
+    signal?.aborted === true
+      ? null
+      : nextDrillConcept(teacher, drillCounts, new Map(Object.entries(teacher.drillFailuresSnapshot())));
   if (concept !== null) {
-    drill = runDrill(teacher, concept, options.round ?? drillCounts.get(concept.word) ?? 0);
+    const drillRound = options.round ?? drillCounts.get(concept.word) ?? 0;
+    drill =
+      yieldSlice !== undefined
+        ? await runDrillAsync(teacher, concept, drillRound, { signal, yieldSlice })
+        : runDrill(teacher, concept, drillRound);
     drillCounts.set(concept.word, (drillCounts.get(concept.word) ?? 0) + 1);
     teacher.recordDrillResult(concept.word, drill.verdict);
     phrasesTaught += drill.taught;
@@ -243,6 +259,7 @@ export async function runAutonomousCycle(
   }
 
   // 5. The LLM talks; the observer answers; teach if it did not know.
+  if (yieldSlice !== undefined) await yieldSlice();
   const level = `memorized ${teacher.listConversationPairs().length} exchanges`;
   llmCalls += 1;
   const proposedCues = options.proposedCues;
@@ -288,7 +305,8 @@ export async function runAutonomousCycle(
   }
 
   // 6. Creative practice (once unlocked): compose + grade + reinforce.
-  if (grader !== null && teacher.conversationReport().creativeUnlocked) {
+  if (yieldSlice !== undefined) await yieldSlice();
+  if (signal?.aborted !== true && grader !== null && teacher.conversationReport().creativeUnlocked) {
     const used = new Set(teacher.listConversationPairs().map((p) => p.cue));
     const prompt = AUTONOMOUS_CREATIVE_PROMPTS.find((p) => !used.has(p.toLowerCase())) ?? AUTONOMOUS_CREATIVE_PROMPTS[0];
     events.push({ role: 'llm', text: prompt, meta: 'creative' });
@@ -354,7 +372,8 @@ export async function runAutonomousCycle(
 
   // 7. Curiosity: the observer asks about something IT wants to learn; the
   //    LLM answers, and the answer is memorized (decay decides its fate).
-  const curiosity = teacher.curiosityQuestion();
+  if (yieldSlice !== undefined) await yieldSlice();
+  const curiosity = signal?.aborted === true ? null : teacher.curiosityQuestion();
   if (curiosity !== null) {
     events.push({ role: 'observer', text: curiosity, meta: 'curious' });
     llmCalls += 1;

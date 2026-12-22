@@ -45,6 +45,7 @@ export function MotivationMixin<TBase extends Constructor<TeacherAgentCore & Cro
     protected driveTemperatureLaw: 'linear' | 'dark-trap' = 'dark-trap';
     protected curiosityPolicy: 'kirchhoff' | 'deficit' = 'kirchhoff';
     private cachedKirchhoffEpoch = -1;
+    private cachedKirchhoffNegEpoch = -1;
     private cachedKirchhoffRanked: RankedKirchhoffQuestion[] = [];
 
     /** Select `'kirchhoff'` (E[ΔH_Kirchhoff] active closure) or `'deficit'` (legacy encounter/miss order). */
@@ -69,7 +70,11 @@ export function MotivationMixin<TBase extends Constructor<TeacherAgentCore & Cro
           concepts
         });
       }
-      if (concepts === undefined && this.cachedKirchhoffEpoch === this.relationsMutationEpoch && this.negations.length === 0) {
+      if (
+        concepts === undefined &&
+        this.cachedKirchhoffEpoch === this.relationsMutationEpoch &&
+        this.cachedKirchhoffNegEpoch === this.negationsEpoch
+      ) {
         return this.cachedKirchhoffRanked;
       }
       const discovered = discoverKirchhoffCuriosityQuestions({
@@ -77,8 +82,9 @@ export function MotivationMixin<TBase extends Constructor<TeacherAgentCore & Cro
         negations: this.negations,
         concepts
       });
-      if (concepts === undefined && this.negations.length === 0) {
+      if (concepts === undefined) {
         this.cachedKirchhoffEpoch = this.relationsMutationEpoch;
+        this.cachedKirchhoffNegEpoch = this.negationsEpoch;
         this.cachedKirchhoffRanked = discovered;
       }
       return discovered;
@@ -370,8 +376,6 @@ export function MotivationMixin<TBase extends Constructor<TeacherAgentCore & Cro
      * is worth asking about.
      */
     curiosityQuestion(): string | null {
-      const known = new Set(this.states.keys());
-
       // 1. Repeatedly-missed gaps (still unanswered — a gap the loop just
       //    taught is no longer worth asking about).
       let bestGap: string | null = null;
@@ -390,6 +394,7 @@ export function MotivationMixin<TBase extends Constructor<TeacherAgentCore & Cro
         if (tokenizeText(bestGap).length >= 4) {
           return `I could not understand: "${bestGap}" — can you explain it to me?`;
         }
+        const known = new Set(this.states.keys());
         const subject = extractUnknownSubject(bestGap, known) ?? bestGap;
         return `I do not know what "${subject}" means. Could you teach me about it?`;
       }
