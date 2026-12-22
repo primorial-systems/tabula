@@ -482,9 +482,11 @@ export function resolveContextualPolysemy(
       !/^(?:conceptnet|chaperone|conversation:)\b/i.test(reading.reading.trim()) &&
       reading.reading.trim().toLowerCase() !== `${article(reading.parents[0] ?? '')} ${reading.parents[0] ?? ''}`.toLowerCase();
     const leadParent = reading.parents[0] ?? '';
+    const PLURAL_SINGULAR_EXCEPTIONS = new Set(['lens', 'species', 'series', 'corps', 'chassis', 'headquarters']);
     const isPluralNoiseParent =
       !hasAuthoredGloss &&
       leadParent.length > 3 &&
+      !PLURAL_SINGULAR_EXCEPTIONS.has(leadParent) &&
       leadParent.endsWith('s') &&
       !leadParent.endsWith('ss') &&
       !leadParent.endsWith('us') &&
@@ -497,11 +499,12 @@ export function resolveContextualPolysemy(
         : 0;
     const corroboratedSenseBonus =
       hits + bridgeMatches > 0 && hasAuthoredGloss ? 0.65 : 0;
-    const pluralPenalty = isPluralNoiseParent ? -1.4 : 0;
-    const contextSupport = Math.max(
-      0,
-      hits * 1.5 + coverage + defBridgeBonus + bestParentCoupling + concentration + corroboratedSenseBonus + pluralPenalty
-    );
+    const contextSupport = isPluralNoiseParent
+      ? 0
+      : Math.max(
+          0,
+          hits * 1.5 + coverage + defBridgeBonus + bestParentCoupling + concentration + corroboratedSenseBonus
+        );
     if (contextSupport > maxContextSupport) maxContextSupport = contextSupport;
     const primes = options.senseAssignment?.signatures[reading.key];
     return {
