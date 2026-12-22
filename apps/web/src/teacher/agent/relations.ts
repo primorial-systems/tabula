@@ -335,36 +335,63 @@ export function RelationsMixin<TBase extends Constructor<TeacherAgentCore & Cros
       return Object.fromEntries(this.curriculumCursors);
     }
 
+    private cachedBasePrecisionKeys: { defVer: number; statesSize: number; keys: Set<string> } | null = null;
+    private cachedChaperoneKeySet: { len: number; epoch: number; keys: Set<string> } | null = null;
+
+    private getBasePrecisionKeySet(extracted: readonly Relation[], authored: readonly Relation[]): Set<string> {
+      if (
+        this.cachedBasePrecisionKeys !== null &&
+        this.cachedBasePrecisionKeys.defVer === this.definitionsVersion &&
+        this.cachedBasePrecisionKeys.statesSize === this.states.size
+      ) {
+        return this.cachedBasePrecisionKeys.keys;
+      }
+      const keys = new Set<string>();
+      for (const r of extracted) keys.add(edgeKey(r.subject, r.predicate, r.object));
+      for (const r of authored) keys.add(edgeKey(r.subject, r.predicate, r.object));
+      this.cachedBasePrecisionKeys = {
+        defVer: this.definitionsVersion,
+        statesSize: this.states.size,
+        keys
+      };
+      return keys;
+    }
+
+    private getChaperoneHeldKeySet(): Set<string> {
+      if (
+        this.cachedChaperoneKeySet !== null &&
+        this.cachedChaperoneKeySet.len === this.chaperoneRelations.length &&
+        this.cachedChaperoneKeySet.epoch === this.chaperoneRelationsEpoch
+      ) {
+        return this.cachedChaperoneKeySet.keys;
+      }
+      const keys = new Set<string>();
+      for (const r of this.chaperoneRelations) {
+        keys.add(edgeKey(r.subject, r.predicate, r.object));
+      }
+      this.cachedChaperoneKeySet = {
+        len: this.chaperoneRelations.length,
+        epoch: this.chaperoneRelationsEpoch,
+        keys
+      };
+      return keys;
+    }
+
     applyRelations(
       relations: readonly Relation[],
       options: { allowUnknownSubjects?: boolean; multiValued?: boolean } = {}
     ): { accepted: number; conflicts: number; denied: number } {
       if (relations.length === 0) return { accepted: 0, conflicts: 0, denied: 0 };
-      // Memory is normally the source of truth for what exists — an edge about
-      // a subject the observer never met is dropped. READING is the exception:
-      // history, mythology and literature are about NAMED ENTITIES ("Zeus",
-      // "Nero", "Iliad") that no dictionary deck contains. The observer may
-      // hold and state what it read about them while honestly having no
-      // definition to recite.
       const relevant = options.allowUnknownSubjects === true
         ? relations
         : relations.filter((relation) => this.knownWords.has(relation.subject));
       const extracted = this.extractedStrict();
       const authored = this.authoredRelationPool();
-      // Reconcile against the FULL precision-first graph (regex + authored),
-      // not just the regex extractor — a same-predicate disagreement with the
-      // technical curriculum is a belief to verify too.
-      //
-      // MULTI-VALUED ingestion (src/curriculum): a knowledge graph states
-      // many objects per predicate ("dog is-a animal", "dog is-a pet") and
-      // none of them contradicts a taught definition head. Under
-      // `multiValued` a same-predicate different-object edge is an ADDITIONAL
-      // edge, not a conflict; the only thing that refuses it is a stored
-      // confirmed-false negation for exactly that claim (denied, counted).
+
       let denied = 0;
       const { agreed, llmOnly, conflicts } = options.multiValued === true
         ? (() => {
-            const known = new Set(mergeRelations(extracted, authored).map((r) => edgeKey(r.subject, r.predicate, r.object)));
+            const known = this.getBasePrecisionKeySet(extracted, authored);
             const deniedKeys = new Set(this.negations.map((n) => edgeKey(n.subject, n.predicate, n.object)));
             const agreedEdges: Relation[] = [];
             const fresh: Relation[] = [];
@@ -381,28 +408,31 @@ export function RelationsMixin<TBase extends Constructor<TeacherAgentCore & Cros
           })()
         : reconcileRelations(mergeRelations(extracted, authored), relevant);
 
-      // P8/P14: AGREEMENT is evidence — a chaperone edge that matches an
-      // existing one bumps that edge's confidence (+1 per agreeing source)
-      // AND adds the LLM-definition source class, corroborating the claim
-      // across independent classes (hedging is removed on the next read).
       for (const relation of agreed) {
         this.bumpEdge(relation.subject, relation.predicate, relation.object, +1);
         this.addEdgeSource(relation.subject, relation.predicate, relation.object, sourceClassForOrigin(relation.origin));
       }
 
       let accepted = 0;
-      // Duplicate check by key set, not a linear scan — the ingested graph
-      // reaches hundreds of thousands of edges (src/curriculum).
-      const held = new Set(this.chaperoneRelations.map((r) => edgeKey(r.subject, r.predicate, r.object)));
+      const held = this.getChaperoneHeldKeySet();
+      const newlyAdded: Relation[] = [];
       for (const relation of llmOnly) {
         const key = edgeKey(relation.subject, relation.predicate, relation.object);
         if (!held.has(key)) {
           held.add(key);
           this.chaperoneRelations.push(relation);
+          newlyAdded.push(relation);
           accepted += 1;
         }
       }
-      if (accepted > 0) this.chaperoneRelationsEpoch += 1;
+      if (accepted > 0) {
+        this.chaperoneRelationsEpoch += 1;
+        this.cachedChaperoneKeySet = {
+          len: this.chaperoneRelations.length,
+          epoch: this.chaperoneRelationsEpoch,
+          keys: held
+        };
+      }
 
       for (const conflict of conflicts) {
         const content =
@@ -417,9 +447,54 @@ export function RelationsMixin<TBase extends Constructor<TeacherAgentCore & Cros
         );
       }
 
-      // Mark cache invalid so background batches (`ingestRelationBatch` every
-      // 5 training cycles) do not eagerly rebuild 130k merged edges on ticks
-      // where no query reads `relations()`.
+      // Phase 19A: Incremental O(batchSize) cache append for `multiValued` feeds!
+      // When `relationsCache` is already warm and `senseSplit`/`conceptSynthesis` are off,
+      // append newly accepted non-hidden edges directly instead of wiping the 130k-edge cache.
+      if (
+        options.multiValued === true &&
+        conflicts.length === 0 &&
+        this.relationsCache !== null &&
+        !this.senseSplit &&
+        !this.conceptSynthesis
+      ) {
+        if (newlyAdded.length > 0) {
+          const existingCacheKeys = new Set<string>();
+          for (const r of this.relationsCache) {
+            existingCacheKeys.add(edgeKey(r.subject, r.predicate, r.object));
+          }
+          const decoratedToAppend: Relation[] = [];
+          const addedKeys = new Set<string>();
+          for (const relation of newlyAdded) {
+            const key = edgeKey(relation.subject, relation.predicate, relation.object);
+            if (existingCacheKeys.has(key)) continue;
+            if (this.hiddenRelationKeys !== null && this.hiddenRelationKeys.has(key)) continue;
+            existingCacheKeys.add(key);
+            addedKeys.add(key);
+            const classes = this.classesFor(relation);
+            decoratedToAppend.push({
+              ...relation,
+              sourceClasses: classes,
+              strength: Math.max(0.1, corroborationConfidence(classes) + (this.edgeConfidence.get(key) ?? 0))
+            });
+          }
+          if (decoratedToAppend.length > 0) {
+            const nextCache = [...this.relationsCache, ...decoratedToAppend];
+            this.relationsCache = nextCache;
+            this.unsplitRelationsCache = nextCache;
+            if (this.hypothesisEdges.length > 0) {
+              const beforeHyp = this.hypothesisEdges.length;
+              this.hypothesisEdges = this.hypothesisEdges.filter(
+                (h) => !addedKeys.has(edgeKey(h.subject, h.predicate, h.object))
+              );
+              if (this.hypothesisEdges.length !== beforeHyp) this.hypothesisEdgesEpoch += 1;
+            }
+          }
+        }
+        this.hologramDirty = true;
+        this.relationsMutationEpoch += 1;
+        return { accepted, conflicts: 0, denied };
+      }
+
       this.invalidateRelations();
       return { accepted, conflicts: conflicts.length, denied };
     }

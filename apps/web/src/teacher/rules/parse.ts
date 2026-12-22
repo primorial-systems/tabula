@@ -25,6 +25,7 @@ import { RULE_DEFAULT_FUEL } from './engine';
 import type { RuleStore } from './types';
 import { parseSynthesizedFunctionQuery } from './conversationalSynthesis';
 import { parseLinearSystem2DPrompt } from './linearSystems2D';
+import { parseSequentialStoryPrompt } from './sequentialStory';
 
 export interface ParsedRewritePrompt {
   drill: string;
@@ -642,6 +643,8 @@ export function parseRewritePrompt(prompt: string, world?: StoryWorld, ruleStore
   }
   const proportion = parseProportionPrompt(text);
   if (proportion !== null) return proportion;
+  const seqStory = parseSequentialStoryPrompt(text);
+  if (seqStory !== null) return seqStory;
   return null;
 }
 

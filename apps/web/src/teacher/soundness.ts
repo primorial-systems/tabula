@@ -285,7 +285,8 @@ function auditOperator(answer: Extract<ChatAnswer, { mode: 'operator' }>, store:
         op.drill === 'science-magnitude' ||
         op.drill === 'taught-part-count' ||
         op.drill === 'taught-procedure' ||
-        op.drill === 'taught-causal'
+        op.drill === 'taught-causal' ||
+        op.drill === 'taught-order'
       ) {
         const ids = answer.provenance.traceIds;
         if (

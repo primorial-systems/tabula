@@ -64,6 +64,7 @@ import {
 import { DefinitionsRunner } from './definitionsRunner';
 import { ruleStoreSnapshot } from '../teacher/rulesSnapshot';
 import { extractUnknownSubject, tokenizeText } from '../teacher/context';
+import { parseTaughtOrderBatch } from '../teacher/comparativeOrders';
 import type { ChaperoneProgressState } from '../learning/definitionsProgress';
 import type { LearningEvent } from '../learning/events';
 
@@ -641,7 +642,8 @@ export class ServerSession {
       /^(?:a|an)\s+[a-z][a-z-]{1,24}\s+has\s+\d+\s+[a-z]/i.test(trimmed) ||
       /\b(?:cannot|can't|does\s+not|doesn't|is\s+not|isn't|are\s+not|aren't)\b/i.test(trimmed) ||
       /\b(?:causes?|leads?\s+to|triggers?|prevents?|blocks?|inhibits?)\b/i.test(trimmed) ||
-      /^[a-z_][a-z0-9_]*\s*\([^)]+\)\s*=/i.test(trimmed);
+      /^[a-z_][a-z0-9_]*\s*\([^)]+\)\s*=/i.test(trimmed) ||
+      parseTaughtOrderBatch(trimmed) !== null;
     if (isStructuredTeaching) return null;
 
     const gaps = teacher.listGaps();

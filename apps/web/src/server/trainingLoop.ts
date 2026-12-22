@@ -533,12 +533,10 @@ export class TrainingLoop {
       // A gap whose goal stalled comes first — the curriculum follows the plan's failure.
       const stalledTargets = new Set(this.teacher.stalledGoals().filter((goal) => goal.type === 'fill-gap').map((goal) => goal.target));
       const gap = gaps.find((candidate) => stalledTargets.has(candidate)) ?? gaps[0];
-      const known = new Set(this.teacher.listWords().map((entry) => entry.word.word));
-      // The subject to research: the unknown word the gap names, or — when
-      // every word is already known — the last known content word (the
-      // thing the question was ABOUT); the raw utterance is the last resort.
-      const knownTokens = tokenizeText(gap).filter((token) => known.has(token));
-      const topic = extractUnknownSubject(gap, known) ?? knownTokens[knownTokens.length - 1] ?? gap;
+      const gapTokens = tokenizeText(gap);
+      const localKnown = new Set<string>(gapTokens.filter((token) => this.teacher.knowsWord(token)));
+      const knownTokens = gapTokens.filter((token) => localKnown.has(token));
+      const topic = extractUnknownSubject(gap, localKnown) ?? knownTokens[knownTokens.length - 1] ?? gap;
       const existingCues = new Set(this.teacher.listConversationPairs().map((pair) => pair.cue));
       const run = await chaperone.researchTopic(topic, { signal, existingCues });
       if (run.error !== null) {

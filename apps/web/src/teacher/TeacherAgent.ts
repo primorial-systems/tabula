@@ -68,6 +68,12 @@ import {
   parseTaughtCausalBatch,
   type TaughtCausalBatch
 } from './causalReasoning';
+import {
+  detectOrderCycleConflict,
+  evaluateComparativeQuery,
+  parseTaughtOrderBatch,
+  type TaughtOrderBatch
+} from './comparativeOrders';
 import { ACTIVE_DECK } from './decks';
 import { loadConversations } from './conversations';
 import { resolveReferences, extractUnknownSubject, tokenizeText, isContentWord } from './context';
@@ -559,6 +565,29 @@ export class TeacherAgent extends TeacherAgentComposed {
     }
     if (trace !== null) this.maybePersist();
     return { traceId: trace?.id ?? null, edges: syncedEdges };
+  }
+
+  /** Store a verified acyclic comparative/spatial/temporal partial-order batch (`kind: 'taught-order'`). */
+  teachOrderBatch(batch: TaughtOrderBatch): string | null {
+    for (const edge of batch.edges) {
+      for (const word of tokenizeText(`${edge.greater} ${edge.lesser}`)) {
+        if (!isContentWord(word)) continue;
+        if (!this.knowsWord(word)) this.growVocabulary([word]);
+        const st = this.states.get(word);
+        if (st !== undefined && st.traceId === null) this.teach(word);
+      }
+    }
+    this.session.settleField();
+    this.session.observeText(batch.sentence);
+    this.session.observer.tick(0.02);
+    const trace = this.session.storeMemory(batch.sentence, {
+      metadata: {
+        kind: 'taught-order',
+        edges: batch.edges.map((e) => ({ ...e }))
+      }
+    });
+    if (trace !== null) this.maybePersist();
+    return trace?.id ?? null;
   }
 
   /** Record an observed quantity sighting in memory (`observedBounds` requires >= 3 sightings). */
@@ -1587,6 +1616,47 @@ export class TeacherAgent extends TeacherAgentComposed {
           }
         });
       }
+
+      // 1.55 STRICT POSET COMPARATIVE, SPATIAL & TEMPORAL QUERIES (Phase 19B):
+      const compAnswer =
+        evaluateComparativeQuery(resolved, bankTraces) ??
+        (resolved !== utterance ? evaluateComparativeQuery(utterance, bankTraces) : null);
+      if (compAnswer !== null) {
+        noteObserverReply(compAnswer.response);
+        if (compAnswer.abstained) {
+          this.noteAnswerMode('ask');
+          return finish({ mode: 'ask', response: compAnswer.response, provenance: EMPTY_PROVENANCE });
+        }
+        this.noteAnswerMode('operator');
+        if (compAnswer.inlineHypothetical === true) {
+          return finish({
+            mode: 'operator',
+            response: compAnswer.response,
+            operator: {
+              kind: 'learned',
+              patternId: 'inline-poset-deduction',
+              slot: compAnswer.concept,
+              answer: compAnswer.response
+            },
+            provenance: { traceIds: [], edges: [], operatorId: 'inline-poset-deduction' }
+          });
+        }
+        return finish({
+          mode: 'operator',
+          response: compAnswer.response,
+          operator: {
+            kind: 'compiled-rule',
+            concept: compAnswer.concept,
+            drill: 'taught-order',
+            answer: compAnswer.response
+          },
+          provenance: {
+            traceIds: [...compAnswer.traceIds],
+            edges: [],
+            operatorId: 'taught-order'
+          }
+        });
+      }
     }
 
     if (!silentPractice && !/\?\s*$/.test(utterance.trim())) {
@@ -1750,6 +1820,35 @@ export class TeacherAgent extends TeacherAgentComposed {
             response,
             operator: { kind: 'compiled-rule', concept: causalBatch.edges[0].source, drill: 'taught-causal', answer: response },
             provenance: { traceIds: [stored.traceId], edges: stored.edges, operatorId: 'taught-causal' }
+          });
+        }
+      }
+
+      const orderBatch = parseTaughtOrderBatch(utterance);
+      if (orderBatch !== null) {
+        const cycleConflict = detectOrderCycleConflict(orderBatch, this.session.observer.getMemoryBank().all());
+        if (cycleConflict !== null) {
+          noteObserverReply(cycleConflict.conflictMessage);
+          this.noteAnswerMode('ask');
+          return finish({
+            mode: 'ask',
+            response: cycleConflict.conflictMessage,
+            provenance: EMPTY_PROVENANCE
+          });
+        }
+        const traceId = this.teachOrderBatch(orderBatch);
+        if (traceId !== null) {
+          const summary = orderBatch.edges
+            .map((e) => `${e.greater} > ${e.lesser} (${e.axisId})`)
+            .join('; ');
+          const response = `I think I understand the comparative order (${orderBatch.edges.length} relation${orderBatch.edges.length === 1 ? '' : 's'}): ${summary}.`;
+          noteObserverReply(response);
+          this.noteAnswerMode('operator');
+          return finish({
+            mode: 'operator',
+            response,
+            operator: { kind: 'compiled-rule', concept: orderBatch.edges[0].greater, drill: 'taught-order', answer: response },
+            provenance: { traceIds: [traceId], edges: [], operatorId: 'taught-order' }
           });
         }
       }
