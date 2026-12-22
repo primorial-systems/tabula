@@ -284,14 +284,19 @@ function auditOperator(answer: Extract<ChatAnswer, { mode: 'operator' }>, store:
         op.drill === 'unit-scale' ||
         op.drill === 'science-magnitude' ||
         op.drill === 'taught-part-count' ||
-        op.drill === 'taught-procedure'
+        op.drill === 'taught-procedure' ||
+        op.drill === 'taught-causal'
       ) {
         const ids = answer.provenance.traceIds;
-        if (ids.length === 0 && op.drill === 'taught-part-count' && answer.provenance.edges.length > 0) {
+        if (
+          ids.length === 0 &&
+          (op.drill === 'taught-part-count' || op.drill === 'taught-causal') &&
+          answer.provenance.edges.length > 0
+        ) {
           const cited = citedEdgesHeld(store, answer.provenance.edges);
           return cited.ok
-            ? verdict('derived', layer, 'zero part-count derived from held negation edge')
-            : verdict('dangling', layer, `part-count edges missing: ${cited.missing.join('; ')}`);
+            ? verdict('derived', layer, `${op.drill} derived from held graph edge(s)`)
+            : verdict('dangling', layer, `${op.drill} edges missing: ${cited.missing.join('; ')}`);
         }
         if (ids.length === 0) return verdict('unbacked', layer, `${op.drill} cites no memory traces`);
         const missing = ids.filter((id) => !store.hasTrace(id));

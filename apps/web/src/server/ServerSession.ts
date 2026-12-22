@@ -352,6 +352,14 @@ export class ServerSession {
       await teacher.flush();
     }
 
+    // Phase 18A: Pre-warm the relation & incremental definition extraction cache
+    // on large restored stores (`>= 1000` traces) during boot so Turn 1 never pays
+    // a 4.8s cold graph build on interactive HTTP queries, while keeping tiny test
+    // fixtures fast.
+    if (this.restored >= 1000) {
+      teacher.relations();
+    }
+
     this.signalUnsubscribe = session.onSignal((signal) => {
       this.broadcast({ kind: 'signal', signal });
     });
@@ -622,6 +630,19 @@ export class ServerSession {
         if (ruleReply !== null) return { handled: true, message: ruleReply.message };
       }
     }
+
+    // Structured operator teaching statements (procedures, unit conversions,
+    // negations, part counts, causal/prevention statements, function examples)
+    // belong to `chatAnswer`'s structured memory parsers — never swallow them
+    // as opaque canned gap responses just because an older gap mentioned a token.
+    const isStructuredTeaching =
+      /^to\s+[^:]{2,60}:\s*(?:first|1[.)]|step\s*1)/i.test(trimmed) ||
+      /^(?:1|one|a|an)\s+[a-z][a-z-]{1,24}\s+(?:is|equals|=|has|contains)\s+\d/i.test(trimmed) ||
+      /^(?:a|an)\s+[a-z][a-z-]{1,24}\s+has\s+\d+\s+[a-z]/i.test(trimmed) ||
+      /\b(?:cannot|can't|does\s+not|doesn't|is\s+not|isn't|are\s+not|aren't)\b/i.test(trimmed) ||
+      /\b(?:causes?|leads?\s+to|triggers?|prevents?|blocks?|inhibits?)\b/i.test(trimmed) ||
+      /^[a-z_][a-z0-9_]*\s*\([^)]+\)\s*=/i.test(trimmed);
+    if (isStructuredTeaching) return null;
 
     const gaps = teacher.listGaps();
     if (gaps.length === 0) return null;

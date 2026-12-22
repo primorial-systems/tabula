@@ -24,6 +24,7 @@ import { tLit, tSym, type Term } from './terms';
 import { RULE_DEFAULT_FUEL } from './engine';
 import type { RuleStore } from './types';
 import { parseSynthesizedFunctionQuery } from './conversationalSynthesis';
+import { parseLinearSystem2DPrompt } from './linearSystems2D';
 
 export interface ParsedRewritePrompt {
   drill: string;
@@ -603,6 +604,8 @@ export function parseRewritePrompt(prompt: string, world?: StoryWorld, ruleStore
   if (extended !== null) return extended;
   const linearAlg = parseExtendedLinearAlgebraPrompt(text);
   if (linearAlg !== null) return linearAlg;
+  const linearSys2D = parseLinearSystem2DPrompt(text);
+  if (linearSys2D !== null) return linearSys2D;
   // THE STORY-STATE ENGINE (TASKS #64) — a word problem read as a state:
   // quantities with nouns, owners and roles (gained, lost, a later state, a
   // rate), a question kind (total, residual, start, change, difference,

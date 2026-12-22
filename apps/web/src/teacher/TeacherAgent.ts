@@ -63,6 +63,11 @@ import {
 import { mulberry32 } from '@primorial/tabula-core';
 import { OperatorLearner } from './operators/learning';
 import { TokenCostModel } from './mdl';
+import {
+  evaluateCausalQuery,
+  parseTaughtCausalBatch,
+  type TaughtCausalBatch
+} from './causalReasoning';
 import { ACTIVE_DECK } from './decks';
 import { loadConversations } from './conversations';
 import { resolveReferences, extractUnknownSubject, tokenizeText, isContentWord } from './context';
@@ -507,6 +512,53 @@ export class TeacherAgent extends TeacherAgentComposed {
     });
     if (trace !== null) this.maybePersist();
     return trace?.id ?? null;
+  }
+
+  /** Store a single- or multi-clause causal & prevention batch (`causes` + `prevents`) as a trace (`kind: 'taught-causal'`). */
+  teachCausalBatch(batch: TaughtCausalBatch): {
+    traceId: string | null;
+    edges: Array<{ subject: string; predicate: RelationPredicate; object: string }>;
+  } {
+    for (const edge of batch.edges) {
+      for (const word of tokenizeText(`${edge.source} ${edge.target}`)) {
+        if (!isContentWord(word)) continue;
+        if (!this.knowsWord(word)) this.growVocabulary([word]);
+        const st = this.states.get(word);
+        if (st !== undefined && st.traceId === null) this.teach(word);
+      }
+    }
+    this.session.settleField();
+    this.session.observeText(batch.sentence);
+    this.session.observer.tick(0.02);
+    const trace = this.session.storeMemory(batch.sentence, {
+      metadata: {
+        kind: 'taught-causal',
+        edges: batch.edges.map((e) => ({ ...e }))
+      }
+    });
+    const syncedEdges: Array<{ subject: string; predicate: RelationPredicate; object: string }> = [];
+    const singleWordCauses: Relation[] = [];
+    for (const e of batch.edges) {
+      if (e.kind === 'causes' && !e.source.includes(' ') && !e.target.includes(' ')) {
+        singleWordCauses.push({
+          subject: e.source,
+          predicate: 'causes',
+          object: e.target,
+          source: `conversation: ${e.sentence}`,
+          origin: 'conversation',
+          sourceClasses: ['conversation']
+        });
+        syncedEdges.push({ subject: e.source, predicate: 'causes', object: e.target });
+      }
+    }
+    if (singleWordCauses.length > 0) {
+      this.applyRelations(singleWordCauses, { allowUnknownSubjects: true, multiValued: true });
+      for (const se of syncedEdges) {
+        this.addEdgeSource(se.subject, se.predicate, se.object, 'conversation');
+      }
+    }
+    if (trace !== null) this.maybePersist();
+    return { traceId: trace?.id ?? null, edges: syncedEdges };
   }
 
   /** Record an observed quantity sighting in memory (`observedBounds` requires >= 3 sightings). */
@@ -1504,6 +1556,35 @@ export class TeacherAgent extends TeacherAgentComposed {
           }
         });
       }
+
+      // 1.54 PEARLIAN `do`-CALCULUS CAUSAL & COUNTERFACTUAL INTERVENTION QUERIES (Phase 18B):
+      const currentRels = this.relations();
+      const causalAnswer =
+        evaluateCausalQuery(resolved, bankTraces, currentRels, this.negations) ??
+        (resolved !== utterance ? evaluateCausalQuery(utterance, bankTraces, currentRels, this.negations) : null);
+      if (causalAnswer !== null) {
+        noteObserverReply(causalAnswer.response);
+        if (causalAnswer.abstained) {
+          this.noteAnswerMode('ask');
+          return finish({ mode: 'ask', response: causalAnswer.response, provenance: EMPTY_PROVENANCE });
+        }
+        this.noteAnswerMode('operator');
+        return finish({
+          mode: 'operator',
+          response: causalAnswer.response,
+          operator: {
+            kind: 'compiled-rule',
+            concept: causalAnswer.concept,
+            drill: 'taught-causal',
+            answer: causalAnswer.response
+          },
+          provenance: {
+            traceIds: [...causalAnswer.traceIds],
+            edges: [...causalAnswer.citedGraphEdges],
+            operatorId: 'taught-causal'
+          }
+        });
+      }
     }
 
     if (!silentPractice && !/\?\s*$/.test(utterance.trim())) {
@@ -1644,6 +1725,29 @@ export class TeacherAgent extends TeacherAgentComposed {
             response,
             operator: { kind: 'compiled-rule', concept: taughtProc.goal, drill: 'taught-procedure', answer: response },
             provenance: { traceIds: [traceId], edges: [], operatorId: 'taught-procedure' }
+          });
+        }
+      }
+
+      const causalBatch = parseTaughtCausalBatch(utterance);
+      if (
+        causalBatch !== null &&
+        (causalBatch.edges.length >= 2 ||
+          causalBatch.edges.some((e) => e.kind === 'prevents' || e.source.includes(' ') || e.target.includes(' ')))
+      ) {
+        const stored = this.teachCausalBatch(causalBatch);
+        if (stored.traceId !== null) {
+          const summary = causalBatch.edges
+            .map((e) => (e.kind === 'prevents' ? `${e.source} prevents ${e.target}` : `${e.source} -> ${e.target}`))
+            .join('; ');
+          const response = `I think I understand the causal model (${causalBatch.edges.length} link${causalBatch.edges.length === 1 ? '' : 's'}): ${summary}.`;
+          noteObserverReply(response);
+          this.noteAnswerMode('operator');
+          return finish({
+            mode: 'operator',
+            response,
+            operator: { kind: 'compiled-rule', concept: causalBatch.edges[0].source, drill: 'taught-causal', answer: response },
+            provenance: { traceIds: [stored.traceId], edges: stored.edges, operatorId: 'taught-causal' }
           });
         }
       }
@@ -1791,6 +1895,27 @@ export class TeacherAgent extends TeacherAgentComposed {
           operator: { kind: 'compiled-rule', concept: parsedClaims[0].subject, drill: 'declarative', answer: response },
           provenance: { traceIds: [], edges: cited, operatorId: 'declarative' }
         });
+      }
+    }
+
+    // 1.65 SINGLE-WORD UN-ARTICLED CAUSAL TEACHING FALLBACK ("Rain causes flooding."):
+    if (!silentPractice && !/\?\s*$/.test(utterance.trim())) {
+      const singleCausal = parseTaughtCausalBatch(utterance);
+      if (singleCausal !== null) {
+        const stored = this.teachCausalBatch(singleCausal);
+        if (stored.traceId !== null) {
+          const e0 = singleCausal.edges[0];
+          const summary = e0.kind === 'prevents' ? `${e0.source} prevents ${e0.target}` : `${e0.source} causes ${e0.target}`;
+          const response = `I think I understand — ${summary}.`;
+          noteObserverReply(response);
+          this.noteAnswerMode('operator');
+          return finish({
+            mode: 'operator',
+            response,
+            operator: { kind: 'compiled-rule', concept: e0.source, drill: 'taught-causal', answer: response },
+            provenance: { traceIds: [stored.traceId], edges: stored.edges, operatorId: 'taught-causal' }
+          });
+        }
       }
     }
 

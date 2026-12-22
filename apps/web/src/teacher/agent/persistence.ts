@@ -842,7 +842,8 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
             kind === 'taught-unit-scale' ||
             kind === 'seen-quantity' ||
             kind === 'taught-part-count' ||
-            kind === 'taught-procedure'
+            kind === 'taught-procedure' ||
+            kind === 'taught-causal'
           ) {
             pushLiveTrace(trace);
           }

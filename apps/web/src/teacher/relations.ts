@@ -372,10 +372,10 @@ export function matchLocationClause(text: string): LocationClause | null {
  */
 export function extractRelations(
   words: ReadonlyArray<{ word: string; definition: string }>,
-  options: { loose?: boolean } = {}
+  options: { loose?: boolean; knownVocabulary?: ReadonlySet<string> } = {}
 ): Relation[] {
   const loose = options.loose === true;
-  const deckSet = new Set(words.map((w) => w.word));
+  const deckSet = options.knownVocabulary ?? new Set(words.map((w) => w.word));
   const candidate = (word: string): boolean =>
     /^[a-z]+$/.test(word) && (loose || deckSet.has(word)) && isContentWord(word) && !ADJECTIVE_BLACKLIST.has(word);
   // Plural heads resolve to their deck singular ("vertebrates" -> vertebrate).

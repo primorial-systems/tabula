@@ -211,8 +211,14 @@ export function useChat(
         try {
           // R11: CLOSE THE ASK → TOLD → OWN LOOP (rule questions AND
           // unanswered gaps — the server carries the teach-reply surface
-          // through /api/teach-reply).
-          const taught = await teacher.tryTeachReply(utterance);
+          // through /api/teach-reply). Guard questions in local browser mode too
+          // so background pendingRuleQuestions never hijack normal user questions.
+          const isUserQuestion =
+            utterance.endsWith('?') ||
+            /^(?:how|what|whats|what's|who|whos|who's|where|wheres|where's|when|why|which|can|could|is|are|do|does|did|will|would|should|have|has)\b/i.test(
+              utterance
+            );
+          const taught = isUserQuestion ? null : await teacher.tryTeachReply(utterance);
           if (taught !== null && taught.message.length > 0) {
             speak?.(taught.message);
             appendObserver(conversationId, { text: taught.message });
