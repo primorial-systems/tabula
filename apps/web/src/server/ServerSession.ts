@@ -647,13 +647,10 @@ export class ServerSession {
     const gaps = teacher.listGaps();
     if (gaps.length === 0) return null;
     const gap = gaps[gaps.length - 1];
-    const known = new Set(teacher.listWords().map((entry) => entry.word.word));
-    // The subject the observer asked about: the unknown word the question
-    // names — or, when every word already exists in the deck (the common
-    // case: the word is KNOWN but untaught), the question's last content
-    // word. The reply must name that subject to be adopted as the answer.
+    // Avoid cloning all 25k+ WordStates via `teacher.listWords()` on every /api/teach-reply call:
     const gapTokens = tokenizeText(gap).filter((token) => /^[a-z]{2,}$/.test(token));
-    const subject = extractUnknownSubject(gap, known) ?? gapTokens[gapTokens.length - 1] ?? null;
+    const localKnown = new Set<string>(gapTokens.filter((token) => teacher.knowsWord(token)));
+    const subject = extractUnknownSubject(gap, localKnown) ?? gapTokens[gapTokens.length - 1] ?? null;
     if (subject === null) return null;
     if (!tokenizeText(utterance).includes(subject)) return null;
 

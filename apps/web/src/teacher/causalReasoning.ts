@@ -167,6 +167,17 @@ export function parseTaughtCausalBatch(rawUtterance: string): TaughtCausalBatch 
   return { edges, sentence: trimmed };
 }
 
+const CAUSES_RELATIONS_CACHE = new WeakMap<readonly Relation[], Relation[]>();
+
+function cachedCausesRelations(relations: readonly Relation[]): readonly Relation[] {
+  let cached = CAUSES_RELATIONS_CACHE.get(relations);
+  if (cached === undefined) {
+    cached = relations.filter((r) => r.predicate === 'causes');
+    CAUSES_RELATIONS_CACHE.set(relations, cached);
+  }
+  return cached;
+}
+
 function buildCausalGraphIndex(
   traces: ReadonlyArray<{ id: string; metadata?: Record<string, unknown> }>,
   relations: readonly Relation[],
@@ -245,8 +256,7 @@ function buildCausalGraphIndex(
     }
   }
 
-  for (const rel of relations) {
-    if (rel.predicate !== 'causes') continue;
+  for (const rel of cachedCausesRelations(relations)) {
     addEdge({
       kind: 'causes',
       source: rel.subject.toLowerCase(),
@@ -357,9 +367,11 @@ function formatPathArrow(path: CausalPath): string {
 export function evaluateCausalQuery(
   rawUtterance: string,
   traces: ReadonlyArray<{ id: string; metadata?: Record<string, unknown> }>,
-  relations: readonly Relation[],
+  relationsOrThunk: readonly Relation[] | (() => readonly Relation[]),
   negations: readonly Negation[]
 ): CausalQueryResult | null {
+  const getRelations = (): readonly Relation[] =>
+    typeof relationsOrThunk === 'function' ? relationsOrThunk() : relationsOrThunk;
   const trimmed = rawUtterance.trim().replace(/[?!.]+$/, '').trim();
   if (trimmed.length === 0) return null;
 
@@ -390,7 +402,7 @@ export function evaluateCausalQuery(
       : null;
 
   if (cfPassive !== null || cfActiveInhibitor !== null) {
-    const index = buildCausalGraphIndex(traces, relations, negations);
+    const index = buildCausalGraphIndex(traces, getRelations(), negations);
     const isInhibitorMode = cfActiveInhibitor !== null;
     const match = (cfPassive ?? cfActiveInhibitor)!;
     const rawIntervention = match[1];
@@ -500,7 +512,7 @@ export function evaluateCausalQuery(
     trimmed.match(/^what\s+(?:can\s+)?(?:prevents?|blocks?|inhibits?|stops?)\s+(.+)$/i);
 
   if (howPrevent !== null) {
-    const index = buildCausalGraphIndex(traces, relations, negations);
+    const index = buildCausalGraphIndex(traces, getRelations(), negations);
     const targetNode = resolveGraphNode(index, howPrevent[1]);
     if (targetNode === null) return null;
 
@@ -581,7 +593,7 @@ export function evaluateCausalQuery(
   if (closedCause !== null) {
     const rawA = closedCause[1];
     const rawB = closedCause[2];
-    const index = buildCausalGraphIndex(traces, relations, negations);
+    const index = buildCausalGraphIndex(traces, getRelations(), negations);
     const srcNode = resolveGraphNode(index, rawA);
     const dstNode = resolveGraphNode(index, rawB);
 
@@ -656,7 +668,7 @@ export function evaluateCausalQuery(
     if (/^what\s+does\b/i.test(trimmed) && !/\b(?:cause|lead\s+to|trigger)$/i.test(trimmed)) {
       return null;
     }
-    const index = buildCausalGraphIndex(traces, relations, negations);
+    const index = buildCausalGraphIndex(traces, getRelations(), negations);
     if (!index.hasTaughtCausalTraces) return null;
     const srcNode = resolveGraphNode(index, rawA);
     if (srcNode === null) return null;

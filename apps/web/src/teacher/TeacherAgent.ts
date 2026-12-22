@@ -133,7 +133,7 @@ import {
   parseTaughtProcedureSentence,
   type TaughtProcedure
 } from './proceduralMemory';
-import { resolveContextualPolysemy } from './contextualPolysemy';
+import { parseContextualPolysemyQuery, resolveContextualPolysemy } from './contextualPolysemy';
 import {
   evaluateSciencePrompt,
   liveLearnedScales,
@@ -1558,10 +1558,12 @@ export class TeacherAgent extends TeacherAgentComposed {
       }
 
       // 1.54 PEARLIAN `do`-CALCULUS CAUSAL & COUNTERFACTUAL INTERVENTION QUERIES (Phase 18B):
-      const currentRels = this.relations();
+      // Pass a lazy `() => this.relations()` thunk so non-causal queries (math, memory, greetings)
+      // never pay a relation-cache rebuild on cycles where CurriculumFeeder invalidated the cache.
+      const lazyRels = () => this.relations();
       const causalAnswer =
-        evaluateCausalQuery(resolved, bankTraces, currentRels, this.negations) ??
-        (resolved !== utterance ? evaluateCausalQuery(utterance, bankTraces, currentRels, this.negations) : null);
+        evaluateCausalQuery(resolved, bankTraces, lazyRels, this.negations) ??
+        (resolved !== utterance ? evaluateCausalQuery(utterance, bankTraces, lazyRels, this.negations) : null);
       if (causalAnswer !== null) {
         noteObserverReply(causalAnswer.response);
         if (causalAnswer.abstained) {
@@ -1923,7 +1925,9 @@ export class TeacherAgent extends TeacherAgentComposed {
     //      an explicit context frame ("In finance, what is a bank?", "Near a river,
     //      what is a bank?"), `CandidateDisambiguatorPort` splits competing senses
     //      by context support while keeping bare context-free queries untouched.
-    if (!silentPractice) {
+    //      Check `parseContextualPolysemyQuery` first so non-context queries never
+    //      force a `this.relations()` rebuild on cycles where the cache was dirtied.
+    if (!silentPractice && parseContextualPolysemyQuery(resolved) !== null) {
       const activeRels = this.relations();
       const unsplitRels = this.senseSplit ? this.unsplitRelations() : activeRels;
       const polysemy = resolveContextualPolysemy(resolved, {
