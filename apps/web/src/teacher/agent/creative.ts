@@ -307,6 +307,7 @@ export function CreativeMixin<TBase extends Constructor<TeacherAgentCore & Cross
         bank.reinforce(traceId, delta);
       }
       bumpAgedWeights(this.compositionWeights, this.compositionWeightMeta, contents, delta);
+      this.compositionWeightsEpoch += 1;
       // P11: a strongly-graded answer makes its seed traces more useful to keep
       // (grade evidence feeds the bank's retrieval-usefulness pruning).
       if (delta > 0) {
@@ -615,6 +616,7 @@ export function CreativeMixin<TBase extends Constructor<TeacherAgentCore & Cross
         // L1b: the re-ask is the world's full-strength weaken — the helper's
         // weak extreme (creativeGradeDelta(0) = −CREATIVE_GRADE_DELTA).
         bumpAgedWeights(this.compositionWeights, this.compositionWeightMeta, contents, creativeGradeDelta(0));
+        this.compositionWeightsEpoch += 1;
       }
       for (const id of prior.traceIds) {
         const trace = bank.get(id);
@@ -654,6 +656,7 @@ export function CreativeMixin<TBase extends Constructor<TeacherAgentCore & Cross
       // extreme (creativeGradeDelta(1) = +CREATIVE_GRADE_DELTA) × the
       // retention fraction.
       bumpAgedWeights(this.compositionWeights, this.compositionWeightMeta, [trace.content], creativeGradeDelta(1) * RETENTION_FRACTION);
+      this.compositionWeightsEpoch += 1;
       this.session.observer.getMemoryBank().reinforce(traceId, creativeGradeDelta(1) * RETENTION_FRACTION);
     }
 

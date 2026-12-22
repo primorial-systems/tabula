@@ -162,6 +162,23 @@ export class SqlitePersistenceStore implements PersistenceStore {
     return run;
   }
 
+  /** Serialized async write chain allowing cooperative event-loop yields between micro-transactions. */
+  private chainAsync(work: () => Promise<void>): Promise<void> {
+    if (this.closed) return Promise.resolve();
+    const run = this.writeChain.then(async () => {
+      if (this.closed) return;
+      await work();
+    });
+    this.writeChain = run.catch(() => {});
+    return run;
+  }
+
+  private yieldEventLoop(): Promise<void> {
+    return new Promise<void>((resolve) =>
+      typeof setImmediate === 'function' ? setImmediate(resolve) : setTimeout(resolve, 0)
+    );
+  }
+
   async saveWordStates(states: WordState[]): Promise<void> {
     await this.chain(() => {
       this.db.exec('DELETE FROM word_states');
@@ -172,16 +189,29 @@ export class SqlitePersistenceStore implements PersistenceStore {
 
   async upsertWordStates(states: WordState[], deletedWords: readonly string[] = []): Promise<void> {
     if (states.length === 0 && deletedWords.length === 0) return;
-    await this.chain(() => {
-      if (deletedWords.length > 0) {
-        const del = this.db.prepare('DELETE FROM word_states WHERE word = ?');
-        for (const word of deletedWords) del.run(word);
+    const CHUNK = 400;
+    await this.chainAsync(async () => {
+      if (deletedWords.length > 0 && !this.closed) {
+        this.transaction(() => {
+          const del = this.db.prepare('DELETE FROM word_states WHERE word = ?');
+          for (const word of deletedWords) del.run(word);
+        });
       }
-      if (states.length > 0) {
-        const upsert = this.db.prepare(
-          'INSERT INTO word_states (word, state) VALUES (?, ?) ON CONFLICT(word) DO UPDATE SET state = excluded.state'
-        );
-        for (const state of states) upsert.run(state.word.word, encodeJsonBlob(state));
+      for (let start = 0; start < states.length && !this.closed; start += CHUNK) {
+        const end = Math.min(states.length, start + CHUNK);
+        const encoded: Array<[string, Uint8Array]> = [];
+        for (let i = start; i < end; i += 1) {
+          const st = states[i];
+          encoded.push([st.word.word, encodeJsonBlob(st)]);
+        }
+        if (this.closed) return;
+        this.transaction(() => {
+          const upsert = this.db.prepare(
+            'INSERT INTO word_states (word, state) VALUES (?, ?) ON CONFLICT(word) DO UPDATE SET state = excluded.state'
+          );
+          for (const [word, blob] of encoded) upsert.run(word, blob);
+        });
+        if (end < states.length) await this.yieldEventLoop();
       }
     });
   }
@@ -202,16 +232,29 @@ export class SqlitePersistenceStore implements PersistenceStore {
 
   async upsertTraces(traces: SerializedTrace[], deletedIds: readonly string[] = []): Promise<void> {
     if (traces.length === 0 && deletedIds.length === 0) return;
-    await this.chain(() => {
-      if (deletedIds.length > 0) {
-        const del = this.db.prepare('DELETE FROM traces WHERE id = ?');
-        for (const id of deletedIds) del.run(id);
+    const CHUNK = 500;
+    await this.chainAsync(async () => {
+      if (deletedIds.length > 0 && !this.closed) {
+        this.transaction(() => {
+          const del = this.db.prepare('DELETE FROM traces WHERE id = ?');
+          for (const id of deletedIds) del.run(id);
+        });
       }
-      if (traces.length > 0) {
-        const upsert = this.db.prepare(
-          'INSERT INTO traces (id, trace) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET trace = excluded.trace'
-        );
-        for (const trace of traces) upsert.run(trace.id, encodeTraceBlob(trace, this.traceEncoding));
+      for (let start = 0; start < traces.length && !this.closed; start += CHUNK) {
+        const end = Math.min(traces.length, start + CHUNK);
+        const encoded: Array<[string, Uint8Array]> = [];
+        for (let i = start; i < end; i += 1) {
+          const tr = traces[i];
+          encoded.push([tr.id, encodeTraceBlob(tr, this.traceEncoding)]);
+        }
+        if (this.closed) return;
+        this.transaction(() => {
+          const upsert = this.db.prepare(
+            'INSERT INTO traces (id, trace) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET trace = excluded.trace'
+          );
+          for (const [id, blob] of encoded) upsert.run(id, blob);
+        });
+        if (end < traces.length) await this.yieldEventLoop();
       }
     });
   }
@@ -266,20 +309,48 @@ export class SqlitePersistenceStore implements PersistenceStore {
   ): Promise<void> {
     const changedKeys = Object.keys(changedFields);
     if (changedKeys.length === 0) return;
-    await this.chain(() => {
-      const upsert = this.db.prepare(
-        'INSERT INTO learning_state (key, state) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET state = excluded.state'
-      );
-      const del = this.db.prepare('DELETE FROM learning_state WHERE key = ?');
-      del.run('state');
-      upsert.run('__keys__', encodeJsonBlob(allKeys));
-      for (const k of changedKeys) {
-        if (changedFields[k] === undefined) {
-          del.run(`field:${k}`);
-        } else {
-          upsert.run(`field:${k}`, encodeJsonBlob(changedFields[k]));
+    await this.chainAsync(async () => {
+      if (this.closed) return;
+      const mergedFields: Record<string, unknown> = { ...changedFields };
+      const hasSplitIndex =
+        this.db.prepare("SELECT 1 FROM learning_state WHERE key = '__keys__'").get() !== undefined;
+      if (!hasSplitIndex) {
+        const legacyRow = this.db
+          .prepare("SELECT state FROM learning_state WHERE key = 'state'")
+          .get() as { state: string | Uint8Array } | undefined;
+        if (legacyRow !== undefined) {
+          const legacyState = decodeJsonBlob<Record<string, unknown>>(legacyRow.state);
+          for (const [k, v] of Object.entries(legacyState)) {
+            if (!(k in mergedFields)) mergedFields[k] = v;
+          }
         }
       }
+
+      const keysBlob = encodeJsonBlob(allKeys);
+      const encodedEntries: Array<[string, Uint8Array | null]> = [];
+      let sliceStart = Date.now();
+      for (const k of Object.keys(mergedFields)) {
+        const val = mergedFields[k];
+        encodedEntries.push([k, val === undefined ? null : encodeJsonBlob(val)]);
+        if (Date.now() - sliceStart >= 10) {
+          await this.yieldEventLoop();
+          sliceStart = Date.now();
+        }
+      }
+      if (this.closed) return;
+
+      this.transaction(() => {
+        const upsert = this.db.prepare(
+          'INSERT INTO learning_state (key, state) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET state = excluded.state'
+        );
+        const del = this.db.prepare('DELETE FROM learning_state WHERE key = ?');
+        del.run('state');
+        upsert.run('__keys__', keysBlob);
+        for (const [k, blob] of encodedEntries) {
+          if (blob === null) del.run(`field:${k}`);
+          else upsert.run(`field:${k}`, blob);
+        }
+      });
     });
   }
 

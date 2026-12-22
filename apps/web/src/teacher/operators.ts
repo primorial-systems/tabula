@@ -11,6 +11,7 @@
 
 import { isContentWord, tokenizeText } from './context';
 import { isATypeOf, inheritsPart, inheritsEdge, edgeObjects } from './chain';
+import { isSuppressedReverseIsA } from './hasseLattice';
 import { chainPhrase, composeClaim } from './composition';
 import type { TokenCostModel } from './mdl';
 import { matchLocationClause, type Relation, type RelationPredicate } from './relations';
@@ -581,8 +582,10 @@ export function applyOperator(utterance: string, ctx: OperatorContext): Operator
         answer: `${yesPrefix(strength)}, ${isALead[1]} is ${article(isALead[2])} ${isALead[2]}.`
       };
     }
-    // P1 graded fallback when the symbolic graph is silent.
-    const score = holographicDirect(ctx, isALead[1], 'is-a', isALead[2]);
+    // P1 graded fallback when the symbolic graph is silent (never resurrecting a suppressed reverse-hyponym leak).
+    const score = isSuppressedReverseIsA(relations, isALead[1], isALead[2])
+      ? null
+      : holographicDirect(ctx, isALead[1], 'is-a', isALead[2]);
     if (score !== null) {
       return {
         kind: 'is-a',

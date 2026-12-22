@@ -1,5 +1,5 @@
 import type { Relation, RelationPredicate } from './relations';
-import { DivisorHasseLattice } from './hasseLattice';
+import { DivisorHasseLattice, suppressedReverseIsAEdges } from './hasseLattice';
 
 /**
  * CHAINING — reasoning as a short walk over relational traces.
@@ -53,9 +53,16 @@ const INDEX_CACHE = new WeakMap<readonly Relation[], RelationIndex>();
 function indexOf(relations: readonly Relation[]): RelationIndex {
   let index = INDEX_CACHE.get(relations);
   if (index === undefined) {
+    const suppressedReverse = suppressedReverseIsAEdges(relations);
     const bySubject = new Map<string, Relation[]>();
     const isAParents = new Map<string, string[]>();
     for (const relation of relations) {
+      if (
+        relation.predicate === 'is-a' &&
+        suppressedReverse.has(`${relation.subject}\u0000${relation.object}`)
+      ) {
+        continue;
+      }
       const list = bySubject.get(relation.subject);
       if (list === undefined) bySubject.set(relation.subject, [relation]);
       else list.push(relation);

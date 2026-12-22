@@ -17,7 +17,7 @@ import { predicateVerb, type Negation, type Relation, type RelationPredicate } f
 import type { DSLExpr } from './technical/dsl';
 import type { RuleStore } from './rules/types';
 import { prettyTerm } from './rules/terms';
-import { DivisorHasseLattice } from './hasseLattice';
+import { DivisorHasseLattice, isSuppressedReverseIsA, suppressedReverseIsAEdges } from './hasseLattice';
 import { article } from './textUtils';
 
 export interface PriorTurnRecord {
@@ -92,10 +92,15 @@ export function expandStoredOperatorEdges(
   if (/^no\b/i.test(op.answer.trim())) return fallbackEdges;
   const single = fallbackEdges[0];
   const hasDirect = relations.some(
-    (r) => r.subject === single.subject && r.predicate === single.predicate && r.object === single.object
+    (r) =>
+      r.subject === single.subject &&
+      r.predicate === single.predicate &&
+      r.object === single.object &&
+      !(r.predicate === 'is-a' && isSuppressedReverseIsA(relations, r.subject, r.object))
   );
   if (hasDirect) return fallbackEdges;
 
+  const suppressedReverse = suppressedReverseIsAEdges(relations);
   const shortestIsAPath = (start: string, goal: string): EdgeRef[] | null => {
     if (start === goal) return [];
     const parentByChild = new Map<string, string>();
@@ -104,7 +109,13 @@ export function expandStoredOperatorEdges(
     while (queue.length > 0 && !visited.has(goal)) {
       const cur = queue.shift()!;
       for (const r of relations) {
-        if (r.predicate === 'is-a' && r.subject === cur && !denied(r.subject, 'is-a', r.object) && !visited.has(r.object)) {
+        if (
+          r.predicate === 'is-a' &&
+          r.subject === cur &&
+          !suppressedReverse.has(`${r.subject}\u0000${r.object}`) &&
+          !denied(r.subject, 'is-a', r.object) &&
+          !visited.has(r.object)
+        ) {
           visited.add(r.object);
           parentByChild.set(r.object, cur);
           queue.push(r.object);
@@ -560,9 +571,14 @@ function bestConductanceIsAPath(
 ): EdgeRef[] | null {
   if (start === goal) return [];
   // Dijkstra over effective series resistance R = Σ 1 / max(0.1, strength) up to 4 hops:
+  const suppressedReverse = suppressedReverseIsAEdges(relations);
   const adj = new Map<string, Relation[]>();
   for (const r of relations) {
-    if (r.predicate === 'is-a' && !denied(r.subject, 'is-a', r.object)) {
+    if (
+      r.predicate === 'is-a' &&
+      !suppressedReverse.has(`${r.subject}\u0000${r.object}`) &&
+      !denied(r.subject, 'is-a', r.object)
+    ) {
       const list = adj.get(r.subject) ?? [];
       list.push(r);
       adj.set(r.subject, list);
@@ -750,8 +766,14 @@ function explainConceptRelationship(
     };
   }
 
-  // 1. Direct typed edge between `a` and `b` in either direction:
-  const directAB = relations.find((r) => r.subject === a && r.object === b && !denied(a, r.predicate, b));
+  // 1. Direct typed edge between `a` and `b` in either direction (ignoring suppressed reverse `is-a` leaks):
+  const directAB = relations.find(
+    (r) =>
+      r.subject === a &&
+      r.object === b &&
+      !(r.predicate === 'is-a' && isSuppressedReverseIsA(relations, a, b)) &&
+      !denied(a, r.predicate, b)
+  );
   if (directAB !== undefined) {
     return {
       subject: a,
@@ -764,7 +786,13 @@ function explainConceptRelationship(
       response: `${article(a)[0].toUpperCase()}${article(a).slice(1)} ${a} ${predicateVerb(directAB.predicate, b)} ${b}.`
     };
   }
-  const directBA = relations.find((r) => r.subject === b && r.object === a && !denied(b, r.predicate, a));
+  const directBA = relations.find(
+    (r) =>
+      r.subject === b &&
+      r.object === a &&
+      !(r.predicate === 'is-a' && isSuppressedReverseIsA(relations, b, a)) &&
+      !denied(b, r.predicate, a)
+  );
   if (directBA !== undefined) {
     return {
       subject: a,

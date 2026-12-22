@@ -637,7 +637,112 @@ export function parseRewritePrompt(prompt: string, world?: StoryWorld, ruleStore
       }
     }
   }
+  const proportion = parseProportionPrompt(text);
+  if (proportion !== null) return proportion;
   return null;
+}
+
+const CONTINUOUS_PROPORTION_NOUNS = new Set([
+  'dollar', 'cent', 'euro', 'pound', 'ounce', 'kilogram', 'gram', 'milligram', 'ton',
+  'meter', 'metre', 'kilometer', 'kilometre', 'centimeter', 'millimeter', 'mile', 'yard', 'foot', 'feet', 'inch',
+  'liter', 'litre', 'milliliter', 'gallon', 'quart', 'pint', 'cup',
+  'second', 'minute', 'hour', 'day', 'week', 'year',
+  'joule', 'kilojoule', 'calorie', 'watt', 'kilowatt', 'newton', 'volt', 'ampere', 'pascal'
+]);
+
+const INVERSE_WORKERS_RE = /\b(?:workers?|painters?|builders?|plumbers?|pumps?|pipes?|hose|hoses|people|men|women|crews?|teams?)\b/i;
+const INVERSE_TIME_VERB_RE = /\b(?:take|takes|took|need|needs|require|requires|finish|complete)\b/i;
+const TIME_NOUN_RE = /^(?:second|minute|hour|day|week|month|year)s?$/i;
+
+function singularUnitNoun(raw: string): string {
+  const w = raw.trim().toLowerCase();
+  if (w === 'feet') return 'foot';
+  if (w === 'inches') return 'inch';
+  if (w === 'batches') return 'batch';
+  if (w === 'boxes') return 'box';
+  if (w === 'loaves') return 'loaf';
+  if (w.endsWith('ies') && w.length > 4) return `${w.slice(0, -3)}y`;
+  if (w.endsWith('s') && !w.endsWith('ss') && w.length > 2) return w.slice(0, -1);
+  return w;
+}
+
+/**
+ * Phase 17E: Exact direct-proportion 3-quantity word problems lowered to
+ * normalized digit-backed rationals `rat.mul(rat.div(B, A), C)`.
+ * Refuses inverse work-rate traps and non-integer outputs for discrete nouns.
+ */
+function parseProportionPrompt(text: string): ParsedRewritePrompt | null {
+  const cleaned = text.trim();
+  if (!/\?\s*$/.test(cleaned)) return null;
+  if (
+    INVERSE_WORKERS_RE.test(cleaned) &&
+    INVERSE_TIME_VERB_RE.test(cleaned) &&
+    /\b(?:hours?|minutes?|days?|weeks?)\b/i.test(cleaned)
+  ) {
+    return null;
+  }
+
+  let rawA: string | null = null;
+  let nounA = '';
+  let rawB: string | null = null;
+  let nounB = '';
+  let rawC: string | null = null;
+  let nounC = '';
+
+  const ifShape = cleaned.match(
+    /^if\s+(\d+(?:\.\d+)?)\s+([a-z][a-z-]{1,20})\s+(?:cost|costs|weigh|weighs|hold|holds|contain|contains|use|uses|produce|produces|make|makes|bake|bakes|burn|burns|consume|consumes|cover|covers|carry|carries|earn|earns|yield|yields|travel|travels)\s+\$?(\d+(?:\.\d+)?)\s*([a-z][a-z-]{1,20})?\s*,\s*how\s+(?:much|many|far|heavy)(?:\s+([a-z][a-z-]{1,20}))?\s+(?:do|does|will|would|can)\s+(\d+(?:\.\d+)?)\s+([a-z][a-z-]{1,20})\b[^?]*\?$/i
+  );
+  if (ifShape !== null) {
+    rawA = ifShape[1];
+    nounA = singularUnitNoun(ifShape[2]);
+    rawB = ifShape[3];
+    nounB = singularUnitNoun(ifShape[4] ?? ifShape[5] ?? 'dollar');
+    rawC = ifShape[6];
+    nounC = singularUnitNoun(ifShape[7]);
+  }
+
+  if (rawA === null) {
+    const rateShape = cleaned.match(
+      /^[^.?!]+?\b(?:travels?|drives?|flies|runs?|walks?|makes?|bakes?|produces?|uses?|burns?|pumps?|earns?|prints?|fills?|packs?)\s+\$?(\d+(?:\.\d+)?)\s+([a-z][a-z-]{1,20})\s+(?:in|for|every|per|over)\s+(\d+(?:\.\d+)?)\s+([a-z][a-z-]{1,20})\s*[.,;]\s*how\s+(?:many|much|far)(?:\s+(?!(?:do|does|did|will|would|can|could|is|are|was|were)\b)([a-z][a-z-]{1,20}))?\s+[^?]*?\b(?:in|for|over|with)\s+(\d+(?:\.\d+)?)\s+([a-z][a-z-]{1,20})\s*\?$/i
+    );
+    if (rateShape !== null) {
+      rawB = rateShape[1];
+      nounB = singularUnitNoun(rateShape[2]);
+      rawA = rateShape[3];
+      nounA = singularUnitNoun(rateShape[4]);
+      const askedB = rateShape[5] !== undefined ? singularUnitNoun(rateShape[5]) : null;
+      rawC = rateShape[6];
+      nounC = singularUnitNoun(rateShape[7]);
+      if (askedB !== null && askedB !== nounB) return null;
+      if (TIME_NOUN_RE.test(nounB) && INVERSE_WORKERS_RE.test(nounA)) return null;
+    }
+  }
+
+  if (rawA === null || rawB === null || rawC === null) return null;
+  if (nounA.length === 0 || nounA !== nounC) return null;
+
+  const rA = rationalFromDecimal(rawA);
+  const rB = rationalFromDecimal(rawB);
+  const rC = rationalFromDecimal(rawC);
+  if (rA === null || rB === null || rC === null) return null;
+  if (rA.numerator <= 0 || rB.numerator < 0 || rC.numerator < 0) return null;
+
+  if (!CONTINUOUS_PROPORTION_NOUNS.has(nounB)) {
+    const numProd = BigInt(rB.numerator) * BigInt(rC.numerator) * BigInt(rA.denominator);
+    const denProd = BigInt(rB.denominator) * BigInt(rC.denominator) * BigInt(rA.numerator);
+    if (denProd === 0n || numProd % denProd !== 0n) return null;
+  }
+
+  const tA = ratTerm(rA);
+  const tB = ratTerm(rB);
+  const tC = ratTerm(rC);
+  if (tA === null || tB === null || tC === null) return null;
+
+  return {
+    drill: 'proportion-scale',
+    term: tSym('rat.mul', [tSym('rat.div', [tB, tA]), tC]),
+    fuel: STORY_RAT_FUEL
+  };
 }
 
 function parseLogicDrillFromText(text: string): { drill: string; term: Term } | null {

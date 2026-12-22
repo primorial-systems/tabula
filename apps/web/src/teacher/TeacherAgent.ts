@@ -123,6 +123,13 @@ import {
   parseConversationalRuleExamples
 } from './rules/conversationalSynthesis';
 import {
+  buildProcedureStepTokens,
+  evaluateProceduralQuery,
+  parseTaughtProcedureSentence,
+  type TaughtProcedure
+} from './proceduralMemory';
+import { resolveContextualPolysemy } from './contextualPolysemy';
+import {
   evaluateSciencePrompt,
   liveLearnedScales,
   liveMagnitudeBounds,
@@ -474,6 +481,32 @@ export class TeacherAgent extends TeacherAgentComposed {
     }
     if (trace !== null) this.maybePersist();
     return { traceId: trace?.id ?? null, edges };
+  }
+
+  /** Store an ordered multi-step procedure ("To start the reactor: first ..., then ...") with non-commutative holonomy invariant. */
+  teachProcedure(proc: TaughtProcedure): string | null {
+    for (const word of tokenizeText(proc.goal)) {
+      if (!isContentWord(word)) continue;
+      if (!this.knowsWord(word)) this.growVocabulary([word]);
+      const st = this.states.get(word);
+      if (st !== undefined && st.traceId === null) this.teach(word);
+    }
+    const stepTokens = buildProcedureStepTokens(proc.steps, (w) => this.grownWords.get(w));
+    const holonomy = this.getExtensionSuite().sequenceHolonomy.encodeSequence(stepTokens);
+    this.session.settleField();
+    this.session.observeText(proc.sentence);
+    this.session.observer.tick(0.02);
+    const trace = this.session.storeMemory(proc.sentence, {
+      metadata: {
+        kind: 'taught-procedure',
+        goal: proc.goal,
+        steps: [...proc.steps],
+        invariantKey: holonomy.invariantKey,
+        stateVector: [...holonomy.stateVector]
+      }
+    });
+    if (trace !== null) this.maybePersist();
+    return trace?.id ?? null;
   }
 
   /** Record an observed quantity sighting in memory (`observedBounds` requires >= 3 sightings). */
@@ -1027,15 +1060,19 @@ export class TeacherAgent extends TeacherAgentComposed {
     // Encounter tracking: deck words the observer HEARS but has no
     // definition for become curiosity fuel.
     if (!silentPractice) {
+      let bumpedExposure = false;
       for (const token of tokenizeText(utterance)) {
         const state = this.states.get(token);
         if (state !== undefined && state.word.definition.trim().length === 0) {
           this.encounterCounts.set(token, (this.encounterCounts.get(token) ?? 0) + 1);
+          bumpedExposure = true;
         }
         if (isContentWord(token)) {
           this.exposureCounts.set(token, (this.exposureCounts.get(token) ?? 0) + 1);
+          bumpedExposure = true;
         }
       }
+      if (bumpedExposure) this.exposureEpoch += 1;
     }
     if (resolved.trim().length === 0) {
       this.noteAnswerMode('decline');
@@ -1436,6 +1473,39 @@ export class TeacherAgent extends TeacherAgentComposed {
       return finish({ mode: 'ask', response: askResp, provenance: EMPTY_PROVENANCE });
     }
 
+    // 1.53 ORDERED MULTI-STEP PROCEDURAL QUERIES & HOLONOMY PRECEDENCE VERIFICATION (Phase 17B):
+    if (!silentPractice) {
+      const bankTraces = this.session.observer.getMemoryBank().all();
+      const holonomyPort = this.getExtensionSuite().sequenceHolonomy;
+      const vocabLookup = (w: string) => this.grownWords.get(w);
+      const procAnswer =
+        evaluateProceduralQuery(resolved, bankTraces, holonomyPort, vocabLookup) ??
+        (resolved !== utterance ? evaluateProceduralQuery(utterance, bankTraces, holonomyPort, vocabLookup) : null);
+      if (procAnswer !== null) {
+        noteObserverReply(procAnswer.response);
+        if (procAnswer.abstained) {
+          this.noteAnswerMode('ask');
+          return finish({ mode: 'ask', response: procAnswer.response, provenance: EMPTY_PROVENANCE });
+        }
+        this.noteAnswerMode('operator');
+        return finish({
+          mode: 'operator',
+          response: procAnswer.response,
+          operator: {
+            kind: 'compiled-rule',
+            concept: procAnswer.concept,
+            drill: 'taught-procedure',
+            answer: procAnswer.response
+          },
+          provenance: {
+            traceIds: [...procAnswer.traceIds],
+            edges: [],
+            operatorId: 'taught-procedure'
+          }
+        });
+      }
+    }
+
     if (!silentPractice && !/\?\s*$/.test(utterance.trim())) {
       const fnExamples = parseConversationalRuleExamples(utterance);
       if (fnExamples.length > 0) {
@@ -1557,6 +1627,23 @@ export class TeacherAgent extends TeacherAgentComposed {
             response,
             operator: { kind: 'compiled-rule', concept: partCount.subject, drill: 'taught-part-count', answer: response },
             provenance: { traceIds: [stored.traceId], edges: stored.edges, operatorId: 'taught-part-count' }
+          });
+        }
+      }
+
+      const taughtProc = parseTaughtProcedureSentence(utterance);
+      if (taughtProc !== null) {
+        const traceId = this.teachProcedure(taughtProc);
+        if (traceId !== null) {
+          const formattedSteps = taughtProc.steps.map((s, i) => `(${i + 1}) ${s}`).join(' -> ');
+          const response = `I think I understand the ${taughtProc.steps.length}-step procedure to ${taughtProc.goal}: ${formattedSteps}.`;
+          noteObserverReply(response);
+          this.noteAnswerMode('operator');
+          return finish({
+            mode: 'operator',
+            response,
+            operator: { kind: 'compiled-rule', concept: taughtProc.goal, drill: 'taught-procedure', answer: response },
+            provenance: { traceIds: [traceId], edges: [], operatorId: 'taught-procedure' }
           });
         }
       }
@@ -1703,6 +1790,48 @@ export class TeacherAgent extends TeacherAgentComposed {
           response,
           operator: { kind: 'compiled-rule', concept: parsedClaims[0].subject, drill: 'declarative', answer: response },
           provenance: { traceIds: [], edges: cited, operatorId: 'declarative' }
+        });
+      }
+    }
+
+    // 1.74 CONTEXTUAL POLYSEMY DISAMBIGUATION (Phase 17C): when the user provides
+    //      an explicit context frame ("In finance, what is a bank?", "Near a river,
+    //      what is a bank?"), `CandidateDisambiguatorPort` splits competing senses
+    //      by context support while keeping bare context-free queries untouched.
+    if (!silentPractice) {
+      const activeRels = this.relations();
+      const unsplitRels = this.senseSplit ? this.unsplitRelations() : activeRels;
+      const polysemy = resolveContextualPolysemy(resolved, {
+        unsplitRelations: unsplitRels,
+        activeRelations: activeRels,
+        senseSplit: this.senseSplit,
+        senseAssignment: this.senseSplit ? this.senseAssignment() : null,
+        denied: deniedFromNegations(this.negations),
+        disambiguator: this.getExtensionSuite().disambiguator,
+        definitionOf: (w) => this.states.get(w)?.word.definition ?? ''
+      });
+      if (polysemy !== null) {
+        noteObserverReply(polysemy.response);
+        if (polysemy.kind === 'ask') {
+          this.noteAnswerMode('ask');
+          return finish({ mode: 'ask', response: polysemy.response, provenance: EMPTY_PROVENANCE });
+        }
+        const opResult: NonNullable<OperatorResult> = {
+          kind: 'is-a',
+          subject: polysemy.subject,
+          target: polysemy.target,
+          answer: polysemy.response
+        };
+        this.noteAnswerMode('operator');
+        return finish({
+          mode: 'operator',
+          response: polysemy.response,
+          operator: opResult,
+          provenance: {
+            traceIds: [],
+            edges: polysemy.edges,
+            operatorId: 'contextual-polysemy'
+          }
         });
       }
     }
@@ -1959,20 +2088,21 @@ export class TeacherAgent extends TeacherAgentComposed {
       }
     }
 
-    // 2.8 POPPERIAN CONJECTURE & SCIENCE REFUTATION (TASKS #97 & #103):
-    //     generator + refuter pairs (`conj.dim` + `check.units`, `conj.inherit`
-    //     + `check.counter`, and `check.magnitude`) reading exclusively from
-    //     the observer's live ports (`liveScienceScales`, `liveScienceQuantities`,
-    //     `liveScienceMagnitudeBounds`).
-    if (!underivableComputation) {
+    // 2.8 POPPERIAN CONJECTURE, MULTI-HOP UNIT CONVERSION & SCIENCE REFUTATION (TASKS #97, #103 & Phase 17E):
+    //     Note: `unit-conversion` runs even when `underivableComputation` was flagged by an unlearned
+    //     1-hop `conv.convert-*` rewrite head, because the user may have taught `"1 minute is 60 seconds"`
+    //     via `taught-unit-scale` traces!
+    {
       const science = evaluateSciencePrompt(resolved, {
         relations: this.relations(),
         negations: this.negationsList(),
         denied: deniedFromNegations(this.negations),
         scales: this.liveScienceScales(),
-        traces: this.session.observer.getMemoryBank().all()
+        traces: this.session.observer.getMemoryBank().all(),
+        ruleStore: this.ruleStore,
+        compiledRules: this.compiledRules
       });
-      if (science !== null) {
+      if (science !== null && (!underivableComputation || science.kind === 'unit-conversion')) {
         if (science.kind === 'conjecture') {
           this.recordConjecture(science.conjecture);
           this.workingMemory.note('observer', science.response);
@@ -1999,6 +2129,30 @@ export class TeacherAgent extends TeacherAgentComposed {
               traceIds: science.traceIds,
               edges: [],
               operatorId: 'check.magnitude'
+            }
+          });
+        }
+        if (science.kind === 'unit-conversion') {
+          const conceptTag =
+            science.fromUnit === science.toUnit
+              ? `same-unit:${science.fromUnit}`
+              : science.compiledDrills[0]?.concept ?? science.fromUnit;
+          noteObserverReply(science.response);
+          this.noteAnswerMode('operator');
+          return finish({
+            mode: 'operator',
+            response: science.response,
+            operator: {
+              kind: 'compiled-rule',
+              concept: conceptTag,
+              drill: 'science-convert',
+              answer: science.response
+            },
+            provenance: {
+              traceIds: science.traceIds,
+              edges: [],
+              operatorId: 'check.convert',
+              ruleIds: science.ruleIds.length > 0 ? science.ruleIds : undefined
             }
           });
         }

@@ -47,6 +47,7 @@ import type { ChatAnswer } from './agent/support';
 import type { Relation, Negation } from './relations';
 import { speechActOf } from './speechAct';
 import { deniedFromNegations, inheritsEdge, isATypeOf } from './chain';
+import { isSuppressedReverseIsA } from './hasseLattice';
 import { HOLO_YES_WEAK } from './operators';
 
 /** What the checker needs to see of the store. Read-only. */
@@ -232,7 +233,16 @@ function auditOperator(answer: Extract<ChatAnswer, { mode: 'operator' }>, store:
       if (startsNo(op.answer)) return relationClaim(op.subject, 'is-a', op.target, null);
       const relations = store.relations();
       const denied = deniedFromNegations(store.negations());
-      if (isATypeOf(relations, op.subject, op.target, denied) || relations.some((r) => r.subject === op.subject && r.predicate === 'is-a' && r.object === op.target)) {
+      if (
+        isATypeOf(relations, op.subject, op.target, denied) ||
+        relations.some(
+          (r) =>
+            r.subject === op.subject &&
+            r.predicate === 'is-a' &&
+            r.object === op.target &&
+            !isSuppressedReverseIsA(relations, op.subject, op.target)
+        )
+      ) {
         return verdict('derived', layer, 'is-a path');
       }
       return relationClaim(op.subject, 'is-a', op.target, null);
@@ -269,7 +279,13 @@ function auditOperator(answer: Extract<ChatAnswer, { mode: 'operator' }>, store:
       if (op.drill === 'feedback') {
         return verdict('structural', layer, 'recorded world-feedback confirmation or correction');
       }
-      if (op.drill === 'taught-magnitude' || op.drill === 'unit-scale' || op.drill === 'science-magnitude' || op.drill === 'taught-part-count') {
+      if (
+        op.drill === 'taught-magnitude' ||
+        op.drill === 'unit-scale' ||
+        op.drill === 'science-magnitude' ||
+        op.drill === 'taught-part-count' ||
+        op.drill === 'taught-procedure'
+      ) {
         const ids = answer.provenance.traceIds;
         if (ids.length === 0 && op.drill === 'taught-part-count' && answer.provenance.edges.length > 0) {
           const cited = citedEdgesHeld(store, answer.provenance.edges);
@@ -287,6 +303,25 @@ function auditOperator(answer: Extract<ChatAnswer, { mode: 'operator' }>, store:
           if (!cited.ok) return verdict('dangling', layer, `cited edges missing: ${cited.missing.join('; ')}`);
         }
         return verdict('derived', layer, `${ids.length} backing trace(s) held`);
+      }
+      if (op.drill === 'science-convert') {
+        const ids = answer.provenance.traceIds;
+        const ruleIds = answer.provenance.ruleIds ?? [];
+        for (const id of ids) {
+          if (!store.hasTrace(id)) return verdict('dangling', layer, `unit-scale trace ${id} missing`);
+        }
+        for (const rid of ruleIds) {
+          if (!store.hasRewriteRule(rid)) return verdict('dangling', layer, `conversion rewrite rule ${rid} missing`);
+        }
+        const hasCompiledConv =
+          store.hasCompiledRule(op.concept, 'convert-time') ||
+          store.hasCompiledRule(op.concept, 'convert-mass') ||
+          store.hasCompiledRule(op.concept, 'convert-volume') ||
+          store.hasCompiledRule(op.concept, 'convert-length');
+        if (ids.length > 0 || ruleIds.length > 0 || hasCompiledConv || op.concept.includes('same-unit')) {
+          return verdict('derived', layer, 'unit conversion derived from learned scale');
+        }
+        return verdict('unbacked', layer, 'science-convert cites no learned unit-scale trace or conversion rule');
       }
       if (op.drill === 'induced-rule') {
         const ruleIds = answer.provenance.ruleIds ?? [];

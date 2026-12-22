@@ -232,6 +232,15 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
       negLen: number;
       grownEpoch: number;
       grownSize: number;
+      compEpoch: number;
+      compSize: number;
+      metaSize: number;
+      cuesEpoch: number;
+      cuesSize: number;
+      cueConfSize: number;
+      expEpoch: number;
+      expSize: number;
+      encSize: number;
     } | null = null;
 
     /**
@@ -429,7 +438,16 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
                 negEpoch: this.negationsEpoch,
                 negLen: this.negations.length,
                 grownEpoch: this.grownWordsEpoch,
-                grownSize: this.grownWords.size
+                grownSize: this.grownWords.size,
+                compEpoch: this.compositionWeightsEpoch,
+                compSize: this.compositionWeights.size,
+                metaSize: this.compositionWeightMeta.size,
+                cuesEpoch: this.producedCuesEpoch,
+                cuesSize: this.producedConversationCues.size,
+                cueConfSize: this.cueConfidence.size,
+                expEpoch: this.exposureEpoch,
+                expSize: this.exposureCounts.size,
+                encSize: this.encounterCounts.size
               }
             : null;
       } else {
@@ -505,12 +523,14 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
         for (const [key, value] of Object.entries(weights)) {
           if (typeof value === 'number' && Number.isFinite(value)) this.compositionWeights.set(key, value);
         }
+        this.compositionWeightsEpoch += 1;
       }
       // L3 (19.2/19.3): the decay clocks (absent on legacy records).
       const weightMeta = asRecord(ls.compositionWeightMeta);
       if (weightMeta !== null) {
         this.compositionWeightMeta.clear();
         for (const [key, value] of parseFiniteMap(weightMeta)) this.compositionWeightMeta.set(key, value);
+        this.compositionWeightsEpoch += 1;
       }
       for (const [key, value] of parseFiniteMap(ls.behaviorOutcomeAt)) {
         this.behaviorOutcomeAt.set(key as BehaviorOption, value);
@@ -545,11 +565,13 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
       if (exposure !== null) {
         this.exposureCounts.clear();
         for (const [word, value] of parseFiniteMap(exposure)) this.exposureCounts.set(word, value);
+        this.exposureEpoch += 1;
       }
       const encounters = asRecord(ls.encounterCounts);
       if (encounters !== null) {
         this.encounterCounts.clear();
         for (const [word, value] of parseFiniteMap(encounters)) this.encounterCounts.set(word, value);
+        this.exposureEpoch += 1;
       }
       // P-curriculum: weak drills, stalled goals, ingestion cursors.
       const drillFailures = asRecord(ls.drillFailures);
@@ -667,6 +689,7 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
           const score = confidence?.[cue];
           if (typeof score === 'number') this.cueConfidence.set(cue, score);
         }
+        this.producedCuesEpoch += 1;
         return;
       }
       // A record written before this field existed. An empty array means
@@ -701,6 +724,7 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
         const score = typeof trace.metadata.score === 'number' ? trace.metadata.score : 0.7;
         if (score < creativeReinforceScore()) continue;
         bumpAgedWeights(this.compositionWeights, this.compositionWeightMeta, [trace.content], CREATIVE_GRADE_DELTA);
+        this.compositionWeightsEpoch += 1;
       }
     }
 
@@ -813,7 +837,12 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
             (kind === 'creative' && !this.creativeMemoryIds.has(trace.id)) ||
             (kind === 'gap' && !this.gapTraceIds.has(trace.id)) ||
             kind === 'belief' ||
-            kind === 'goal'
+            kind === 'goal' ||
+            kind === 'taught-magnitude' ||
+            kind === 'taught-unit-scale' ||
+            kind === 'seen-quantity' ||
+            kind === 'taught-part-count' ||
+            kind === 'taught-procedure'
           ) {
             pushLiveTrace(trace);
           }
@@ -840,7 +869,16 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
           negEpoch: this.negationsEpoch,
           negLen: this.negations.length,
           grownEpoch: this.grownWordsEpoch,
-          grownSize: this.grownWords.size
+          grownSize: this.grownWords.size,
+          compEpoch: this.compositionWeightsEpoch,
+          compSize: this.compositionWeights.size,
+          metaSize: this.compositionWeightMeta.size,
+          cuesEpoch: this.producedCuesEpoch,
+          cuesSize: this.producedConversationCues.size,
+          cueConfSize: this.cueConfidence.size,
+          expEpoch: this.exposureEpoch,
+          expSize: this.exposureCounts.size,
+          encSize: this.encounterCounts.size
         };
 
         const canUpsertLearningFields =
@@ -848,25 +886,20 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
           typeof this.persistence.upsertLearningState === 'function' &&
           this.persistedRelationsSync !== null;
 
-        // Build deliberative learning state fields (skipping 11+ MB of static
-        // relation/grownWord maps when relationsUnchanged is true).
+        // Lightweight deliberative learning state fields (all 200k-entry maps
+        // — relations, grownWords, compositionWeights/Meta, exposure/encounter
+        // counts, producedCues/cueConfidence — are delta-gated by epoch!).
         const coreLearningFields: Record<string, unknown> = {
           vocabularyScheme: BOOTSTRAP_VOCABULARY_SCHEME,
-          compositionWeights: Object.fromEntries(this.compositionWeights),
-          compositionWeightMeta: Object.fromEntries(this.compositionWeightMeta),
           behaviorOutcomeAt: Object.fromEntries(this.behaviorOutcomeAt),
           calibration: this.calibration.snapshot(),
           behaviorWeights: this.behaviorWeights,
           behaviorOutcomes: this.behaviorOutcomes,
           goalHistory: this.goalHistory,
-          exposureCounts: Object.fromEntries(this.exposureCounts),
-          encounterCounts: Object.fromEntries(this.encounterCounts),
           drillFailures: Object.fromEntries(this.drillFailures),
           goalStalls: Object.fromEntries(this.goalStalls),
           graderTrust: Object.fromEntries(this.graderTrust),
           curriculumCursors: Object.fromEntries(this.curriculumCursors),
-          producedCues: [...this.producedConversationCues],
-          cueConfidence: Object.fromEntries(this.cueConfidence),
           compiledRules: this.compiledRules,
           answerGrades: this.answerGrades,
           resolvedSweepConflicts: [...this.resolvedSweepConflicts],
@@ -906,6 +939,12 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
             else if (key === 'edgeConfidence') full[key] = Object.fromEntries(this.edgeConfidence);
             else if (key === 'edgeSources') full[key] = Object.fromEntries(this.edgeSources);
             else if (key === 'negations') full[key] = this.negations;
+            else if (key === 'compositionWeights') full[key] = Object.fromEntries(this.compositionWeights);
+            else if (key === 'compositionWeightMeta') full[key] = Object.fromEntries(this.compositionWeightMeta);
+            else if (key === 'exposureCounts') full[key] = Object.fromEntries(this.exposureCounts);
+            else if (key === 'encounterCounts') full[key] = Object.fromEntries(this.encounterCounts);
+            else if (key === 'producedCues') full[key] = [...this.producedConversationCues];
+            else if (key === 'cueConfidence') full[key] = Object.fromEntries(this.cueConfidence);
             else full[key] = coreLearningFields[key];
           }
           return full;
@@ -944,7 +983,13 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
           return;
         }
 
-        // Incremental dirty-set path (Track 4A)
+        // Incremental dirty-set path (Track 4A & Phase 17D 10ms cooperative slicing)
+        const yieldSlice = (): Promise<void> =>
+          new Promise<void>((resolve) =>
+            typeof setImmediate === 'function' ? setImmediate(resolve) : setTimeout(resolve, 0)
+          );
+        let sliceStartedAt = Date.now();
+
         const prevTraceStamps = this.persistedTraceStamps!;
         const nextTraceStamps = new Map<string, PersistedTraceStamp>();
         const dirtyTraces: SerializedTrace[] = [];
@@ -955,6 +1000,10 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
           if (!sameTraceStamp(prevTraceStamps.get(liveTrace.id), stamp)) {
             const data = bank.serializeTrace(liveTrace.id);
             if (data !== null) dirtyTraces.push(data);
+          }
+          if (Date.now() - sliceStartedAt >= 10) {
+            await yieldSlice();
+            sliceStartedAt = Date.now();
           }
         }
         const deletedTraceIds: string[] = [];
@@ -972,6 +1021,10 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
           if (!sameWordStamp(prevWordStamps.get(state.word.word), stamp)) {
             dirtyWords.push(state);
           }
+          if (Date.now() - sliceStartedAt >= 10) {
+            await yieldSlice();
+            sliceStartedAt = Date.now();
+          }
         }
         const deletedWords: string[] = [];
         for (const oldWord of prevWordStamps.keys()) {
@@ -980,9 +1033,7 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
 
         // Yield once to the event loop before encoding/writing dirty SQLite rows
         // so queued HTTP requests (`/api/chat`, `/api/state`) run without stall.
-        await new Promise<void>((resolve) =>
-          typeof setImmediate === 'function' ? setImmediate(resolve) : setTimeout(resolve, 0)
-        );
+        await yieldSlice();
 
         let learningWrite: Promise<void>;
         if (canUpsertLearningFields) {
@@ -1005,6 +1056,30 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
           }
           if (prevSync.negEpoch !== relSyncNow.negEpoch || prevSync.negLen !== relSyncNow.negLen) {
             deltaLearningFields.negations = this.negations;
+          }
+          if (
+            prevSync.compEpoch !== relSyncNow.compEpoch ||
+            prevSync.compSize !== relSyncNow.compSize ||
+            prevSync.metaSize !== relSyncNow.metaSize
+          ) {
+            deltaLearningFields.compositionWeights = Object.fromEntries(this.compositionWeights);
+            deltaLearningFields.compositionWeightMeta = Object.fromEntries(this.compositionWeightMeta);
+          }
+          if (
+            prevSync.cuesEpoch !== relSyncNow.cuesEpoch ||
+            prevSync.cuesSize !== relSyncNow.cuesSize ||
+            prevSync.cueConfSize !== relSyncNow.cueConfSize
+          ) {
+            deltaLearningFields.producedCues = [...this.producedConversationCues];
+            deltaLearningFields.cueConfidence = Object.fromEntries(this.cueConfidence);
+          }
+          if (
+            prevSync.expEpoch !== relSyncNow.expEpoch ||
+            prevSync.expSize !== relSyncNow.expSize ||
+            prevSync.encSize !== relSyncNow.encSize
+          ) {
+            deltaLearningFields.exposureCounts = Object.fromEntries(this.exposureCounts);
+            deltaLearningFields.encounterCounts = Object.fromEntries(this.encounterCounts);
           }
           learningWrite = this.persistence.upsertLearningState!(deltaLearningFields, LEARNING_STATE_KEY_ORDER);
         } else {

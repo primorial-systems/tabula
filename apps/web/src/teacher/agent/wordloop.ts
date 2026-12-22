@@ -145,8 +145,12 @@ export function WordLoopMixin<TBase extends Constructor<TeacherAgentCore & Cross
      *     fresh outcome has landed — ancient wins stop dominating.
      */
     protected decayLearnedWeights(now = Date.now()): void {
+      const sizeBefore = this.compositionWeights.size;
       decayAgedWeights(this.compositionWeights, this.compositionWeightMeta, now);
       capAgedWeights(this.compositionWeights, this.compositionWeightMeta);
+      if (sizeBefore > 0 || this.compositionWeights.size > 0) {
+        this.compositionWeightsEpoch += 1;
+      }
       for (const key of Object.keys(this.behaviorWeights) as BehaviorOption[]) {
         const stored = this.behaviorWeights[key];
         if (stored === undefined) continue;

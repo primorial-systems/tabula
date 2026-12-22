@@ -140,7 +140,11 @@ export function ConversationMixin<TBase extends Constructor<TeacherAgentCore & C
         // the observer used to recall well and now recalls poorly decays into
         // a memory about its own fading — "I used to recall X better." (the
         // forgetting curve, witnessed by itself).
-        this.cueConfidence.set(matchedCue, best.score);
+        const prevConf = this.cueConfidence.get(matchedCue);
+        if (prevConf !== best.score) {
+          this.cueConfidence.set(matchedCue, best.score);
+          this.producedCuesEpoch += 1;
+        }
         const previous = this.lastRecallConfidence.get(matchedCue);
         this.lastRecallConfidence.set(matchedCue, best.score);
         if (previous !== undefined && previous >= conversationHighConfidenceScore() && best.score < conversationRecallFloor() + 0.1) {
@@ -156,7 +160,10 @@ export function ConversationMixin<TBase extends Constructor<TeacherAgentCore & C
         // taught phrase, and must not inflate the numerator past 100% (the
         // bestKind === 'conversation' check above).
         if (authoritativeRecall(best.score, margin, cue, matchedCue)) {
-          this.producedConversationCues.add(matchedCue);
+          if (!this.producedConversationCues.has(matchedCue)) {
+            this.producedConversationCues.add(matchedCue);
+            this.producedCuesEpoch += 1;
+          }
         }
       }
 

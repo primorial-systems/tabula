@@ -22,7 +22,7 @@ import { reduce } from '../rules/engine';
 import { natFromDecimal, natToDecimal } from '../rules/peano';
 import { tSym } from '../rules/terms';
 import type { RuleStore } from '../rules/types';
-import { rational, ratMul, type Rational } from '../rules/rat';
+import { rational, ratMul, sayRational, type Rational } from '../rules/rat';
 import type { CompiledRule } from '../agent/support';
 import type { DeniedClaim } from '../chain';
 import { predicateVerb, type Negation, type Relation, type RelationPredicate } from '../relations';
@@ -46,6 +46,7 @@ import {
   inBaseUnits,
   quantitiesFromGraph,
   quantityNamed,
+  sayDimension,
   unitFor,
   type LearnedScales,
   type NamedQuantity,
@@ -427,6 +428,15 @@ export type ScienceChatOutcome =
       traceIds: string[];
     }
   | {
+      kind: 'unit-conversion';
+      fromUnit: string;
+      toUnit: string;
+      response: string;
+      traceIds: string[];
+      ruleIds: string[];
+      compiledDrills: Array<{ concept: string; drill: string }>;
+    }
+  | {
       kind: 'ask';
       response: string;
     };
@@ -528,6 +538,8 @@ export function evaluateSciencePrompt(
     denied: DeniedClaim;
     scales: LearnedScales;
     traces: readonly ScienceMemoryTrace[];
+    ruleStore?: RuleStore;
+    compiledRules?: readonly CompiledRule[];
   }
 ): ScienceChatOutcome | null {
   const cleaned = utterance.trim().replace(/[?.!]+$/, '').trim();
@@ -976,5 +988,148 @@ export function evaluateSciencePrompt(
     }
   }
 
+  // 5. MULTI-HOP & DECIMAL UNIT CONVERSIONS (`check.convert`, Phase 17E):
+  //    "Convert 3.5 kilometers to meters" / "What is 2500 milliliters in liters?"
+  //    "How many seconds are in 2.5 hours?" / "How many milligrams are in 0.5 kilograms?"
+  //    Uses ONLY scales actually learned via `taught-unit-scale` traces, active
+  //    `conv.convert-*` rewrite rules, or compiled `convert-*` rules (plus SI base = 1),
+  //    and explicitly refutes cross-dimension conversion requests (`kilograms -> meters`).
+  const convDirect =
+    cleaned.match(
+      /^convert\s+(\d+(?:\.\d+)?)\s+([a-z][a-z\s^0-9/-]{0,26}?)\s+(?:to|into|in)\s+([a-z][a-z\s^0-9/-]{0,26})$/i
+    ) ??
+    cleaned.match(
+      /^what\s+is\s+(\d+(?:\.\d+)?)\s+([a-z][a-z\s^0-9/-]{0,26}?)\s+in\s+([a-z][a-z\s^0-9/-]{0,26})$/i
+    );
+  const convHowMany = cleaned.match(
+    /^how\s+many\s+([a-z][a-z\s^0-9/-]{0,26}?)\s+are\s+(?:there\s+)?in\s+(\d+(?:\.\d+)?)\s+([a-z][a-z\s^0-9/-]{0,26})$/i
+  );
+
+  let rawConvVal: string | null = null;
+  let rawFromText = '';
+  let rawToText = '';
+  if (convDirect !== null) {
+    rawConvVal = convDirect[1];
+    rawFromText = convDirect[2].trim();
+    rawToText = convDirect[3].trim();
+  } else if (convHowMany !== null) {
+    rawToText = convHowMany[1].trim();
+    rawConvVal = convHowMany[2];
+    rawFromText = convHowMany[3].trim();
+  }
+
+  if (rawConvVal !== null) {
+    const fromUnit = unitFor(rawFromText);
+    const toUnit = unitFor(rawToText);
+    const valRat = exactRationalFromNumber(Number(rawConvVal));
+    if (fromUnit !== null && toUnit !== null && valRat !== null) {
+      if (!dimEqual(fromUnit.dimension, toUnit.dimension)) {
+        return {
+          kind: 'ask',
+          response: `I cannot convert ${fromUnit.name}s (${sayDimension(fromUnit.dimension)}) to ${toUnit.name}s (${sayDimension(toUnit.dimension)}) because their physical dimensions are incompatible — which compatible unit would you like to convert to?`
+        };
+      }
+      const fromScale = context.scales.scaleOf(fromUnit);
+      const inBase = inBaseUnits({ value: valRat, unit: fromUnit }, context.scales);
+      const toScale = context.scales.scaleOf(toUnit);
+      if (fromScale === null || inBase === null || toScale === null || toScale.numerator === 0) {
+        return {
+          kind: 'ask',
+          response: `I do not yet know the conversion scale between ${fromUnit.name} and ${toUnit.name}. Could you teach me (for example, "1 ${fromUnit.name} is ... ${toUnit.name}s")?`
+        };
+      }
+
+      // Collect backing provenance across `taught-unit-scale` traces, active `conv.convert-*` rewrite rules, and `convert-*` compiled rules:
+      const traceIds: string[] = [];
+      for (const tr of context.traces) {
+        const meta = tr.metadata;
+        if (meta?.kind !== 'taught-unit-scale') continue;
+        const uA = typeof meta.fromUnit === 'string' ? unitFor(meta.fromUnit) : null;
+        if (uA !== null && dimEqual(uA.dimension, fromUnit.dimension)) {
+          traceIds.push(tr.id);
+        }
+      }
+
+      // H2 forward-drill discipline: when a scale was induced ONLY from a forward
+      // `How many <smaller> are in N <larger>?` drill (`traceIds.length === 0`),
+      // do not invert `How many <larger> are in N <smaller>?` unless explicitly
+      // asked via `Convert ... to ...` or backed by a `taught-unit-scale` trace.
+      if (
+        convHowMany !== null &&
+        traceIds.length === 0 &&
+        BigInt(fromScale.numerator) * BigInt(toScale.denominator) <
+          BigInt(toScale.numerator) * BigInt(fromScale.denominator)
+      ) {
+        return null;
+      }
+
+      const converted = ratMul(inBase, rational(toScale.denominator, toScale.numerator));
+      const formatted = formatExactRationalOrTerminatingDecimal(converted);
+      const ruleIds: string[] = [];
+      if (context.ruleStore !== undefined) {
+        const dimDrillHead =
+          fromUnit.dimension.time.numerator !== 0
+            ? 'conv.convert-time'
+            : fromUnit.dimension.mass.numerator !== 0
+              ? 'conv.convert-mass'
+              : 'conv.convert-volume';
+        for (const r of context.ruleStore.all()) {
+          if (r.name === dimDrillHead && !context.ruleStore.isStopped(r.id)) {
+            ruleIds.push(r.id);
+          }
+        }
+      }
+      const compiledDrills: Array<{ concept: string; drill: string }> = [];
+      for (const cr of context.compiledRules ?? []) {
+        if (
+          cr.drill === 'convert-time' ||
+          cr.drill === 'convert-mass' ||
+          cr.drill === 'convert-volume' ||
+          cr.drill === 'convert-length'
+        ) {
+          compiledDrills.push({ concept: cr.concept, drill: cr.drill });
+        }
+      }
+
+      const toLabel =
+        formatted === '1' ? toUnit.name : toUnit.name.endsWith('s') ? toUnit.name : `${toUnit.name}s`;
+      const fromLabel =
+        rawConvVal === '1' ? fromUnit.name : fromUnit.name.endsWith('s') ? fromUnit.name : `${fromUnit.name}s`;
+      return {
+        kind: 'unit-conversion',
+        fromUnit: fromUnit.name,
+        toUnit: toUnit.name,
+        response: `${rawConvVal} ${fromLabel} is ${formatted} ${toLabel}.`,
+        traceIds,
+        ruleIds,
+        compiledDrills
+      };
+    }
+  }
+
   return null;
+}
+
+function formatExactRationalOrTerminatingDecimal(r: Rational): string {
+  if (r.denominator === 1) return String(r.numerator);
+  let remDen = r.denominator;
+  let pow2 = 0;
+  let pow5 = 0;
+  while (remDen % 2 === 0) {
+    remDen = Math.floor(remDen / 2);
+    pow2 += 1;
+  }
+  while (remDen % 5 === 0) {
+    remDen = Math.floor(remDen / 5);
+    pow5 += 1;
+  }
+  if (remDen !== 1) return sayRational(r);
+  const places = Math.max(pow2, pow5);
+  const scale = 10n ** BigInt(places);
+  const scaled = (BigInt(r.numerator) * scale) / BigInt(r.denominator);
+  const neg = scaled < 0n;
+  const absStr = (neg ? -scaled : scaled).toString().padStart(places + 1, '0');
+  const intPart = absStr.slice(0, absStr.length - places);
+  const fracPart = absStr.slice(absStr.length - places).replace(/0+$/, '');
+  return `${neg ? '-' : ''}${intPart}${fracPart.length > 0 ? `.${fracPart}` : ''}`;
 }

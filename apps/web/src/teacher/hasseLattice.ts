@@ -32,6 +32,134 @@ import type { Relation } from './relations';
 export type HasseDeniedClaim = (subject: string, predicate: string, object: string) => boolean;
 const DEFAULT_NOT_DENIED: HasseDeniedClaim = () => false;
 
+const SUPPRESSED_REVERSE_ISA_CACHE = new WeakMap<readonly Relation[], ReadonlySet<string>>();
+
+function isProtectedIsAEdge(rel: Relation): boolean {
+  if (rel.origin === 'authored' || rel.origin === 'conversation') return true;
+  const classes = rel.sourceClasses;
+  if (classes !== undefined) {
+    for (const cls of classes) {
+      if (cls === 'conversation' || cls === 'world-feedback') return true;
+    }
+  }
+  return false;
+}
+
+function isAEdgeAuthorityScore(rel: Relation): number {
+  let score = rel.strength ?? 1;
+  if (isProtectedIsAEdge(rel)) score += 4;
+  else if (rel.origin === 'regex') score += 1.5;
+  const classes = rel.sourceClasses;
+  if (classes !== undefined) {
+    score += 0.5 * classes.length;
+    if (classes.includes('curriculum')) score += 1;
+  }
+  return score;
+}
+
+/**
+ * Phase 17A: Antisymmetric Hasse Reverse-Hyponym Cycle Filter.
+ *
+ * Noisy external knowledge graphs (e.g., ConceptNet exemplar links) frequently
+ * contain reverse parent->child edges such as `(bird, is-a, eagle)` alongside
+ * `(eagle, is-a, bird)`. Left unfiltered, Tarjan SCC condensation collapses
+ * `bird` and `eagle` into a single equivalence class and chain walks assert
+ * `"a penguin is a bird, and a bird is an eagle"`.
+ *
+ * This O(|E|) WeakMap-cached pass suppresses non-user-taught `is-a` edges
+ * `(u, is-a, v)` that close a 1..3-hop `is-a` cycle from a broad parent `u`
+ * down into a strictly narrower descendant `v`, while preserving symmetric
+ * 1-to-1 mutual synonyms (`sofa <-> couch` with 0 external children each).
+ */
+export function suppressedReverseIsAEdges(relations: readonly Relation[]): ReadonlySet<string> {
+  const cached = SUPPRESSED_REVERSE_ISA_CACHE.get(relations);
+  if (cached !== undefined) return cached;
+
+  const parentsOf = new Map<string, Set<string>>();
+  const childrenOf = new Map<string, Set<string>>();
+  const bestEdge = new Map<string, Relation>();
+
+  for (const rel of relations) {
+    if (rel.predicate !== 'is-a' || rel.subject === rel.object) continue;
+    const key = `${rel.subject}\u0000${rel.object}`;
+    const prev = bestEdge.get(key);
+    if (prev === undefined || isAEdgeAuthorityScore(rel) > isAEdgeAuthorityScore(prev)) {
+      bestEdge.set(key, rel);
+    }
+    let pSet = parentsOf.get(rel.subject);
+    if (pSet === undefined) {
+      pSet = new Set<string>();
+      parentsOf.set(rel.subject, pSet);
+    }
+    pSet.add(rel.object);
+
+    let cSet = childrenOf.get(rel.object);
+    if (cSet === undefined) {
+      cSet = new Set<string>();
+      childrenOf.set(rel.object, cSet);
+    }
+    cSet.add(rel.subject);
+  }
+
+  const extChildCount = (node: string, exclude: string): number => {
+    const set = childrenOf.get(node);
+    if (set === undefined) return 0;
+    return set.has(exclude) ? set.size - 1 : set.size;
+  };
+
+  const reachesIn3Hops = (start: string, target: string): boolean => {
+    const hop1 = parentsOf.get(start);
+    if (hop1 === undefined) return false;
+    if (hop1.has(target)) return true;
+    for (const w1 of hop1) {
+      const hop2 = parentsOf.get(w1);
+      if (hop2 === undefined) continue;
+      if (hop2.has(target)) return true;
+      for (const w2 of hop2) {
+        if (w2 === start) continue;
+        if (parentsOf.get(w2)?.has(target) === true) return true;
+      }
+    }
+    return false;
+  };
+
+  const suppressed = new Set<string>();
+  for (const [key, rel] of bestEdge.entries()) {
+    if (isProtectedIsAEdge(rel)) continue;
+    const u = rel.subject;
+    const v = rel.object;
+    const extU = extChildCount(u, v);
+    const extV = extChildCount(v, u);
+    const reverseKey = `${v}\u0000${u}`;
+    const reverseRel = bestEdge.get(reverseKey);
+
+    if (reverseRel !== undefined) {
+      const uMuchBroader =
+        (extU >= 1 && extV === 0) ||
+        (extU >= 2 && extU >= 2 * Math.max(1, extV));
+      const reverseMoreAuthoritative =
+        extU >= extV && isAEdgeAuthorityScore(reverseRel) > isAEdgeAuthorityScore(rel) + 0.49;
+      if (uMuchBroader || reverseMoreAuthoritative) {
+        suppressed.add(key);
+      }
+      continue;
+    }
+
+    // 2..3-hop downward cycle closure (e.g. `eagle -> raptor -> bird` + noisy `bird -> eagle`):
+    if (extU >= Math.max(3, 3 * Math.max(1, extV)) && reachesIn3Hops(v, u)) {
+      suppressed.add(key);
+    }
+  }
+
+  SUPPRESSED_REVERSE_ISA_CACHE.set(relations, suppressed);
+  return suppressed;
+}
+
+/** O(1) cached check whether `(subject, 'is-a', object)` is a suppressed reverse-hyponym leak. */
+export function isSuppressedReverseIsA(relations: readonly Relation[], subject: string, object: string): boolean {
+  return suppressedReverseIsAEdges(relations).has(`${subject}\u0000${object}`);
+}
+
 /** Canonical 6-prime basis from SurfaceOS `DivisorHasseEmbedding` (Comm. VI). */
 export const HASSE_BASIS_PRIMES_6D = [2, 3, 5, 7, 11, 13] as const;
 
@@ -146,12 +274,15 @@ export class DivisorHasseLattice {
   private readonly lorentzOf = new Map<string, Float32Array>();
 
   constructor(relations: readonly Relation[], denied: HasseDeniedClaim = DEFAULT_NOT_DENIED) {
-    // 1. Collect directed `child -> parent` `is-a` edges respecting `denied`.
+    // 1. Collect directed `child -> parent` `is-a` edges respecting `denied`
+    //    and filtering asymmetric reverse-hyponym cycle leaks (`bird -> eagle`).
+    const suppressedReverse = suppressedReverseIsAEdges(relations);
     const nodesSet = new Set<string>();
     const rawParents = new Map<string, Set<string>>();
     for (const rel of relations) {
       if (rel.predicate !== 'is-a') continue;
       if (rel.subject === rel.object) continue;
+      if (suppressedReverse.has(`${rel.subject}\u0000${rel.object}`)) continue;
       if (denied(rel.subject, 'is-a', rel.object)) continue;
       nodesSet.add(rel.subject);
       nodesSet.add(rel.object);
