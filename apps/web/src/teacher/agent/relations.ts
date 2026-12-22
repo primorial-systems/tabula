@@ -115,12 +115,43 @@ export function RelationsMixin<TBase extends Constructor<TeacherAgentCore & Cros
     /** Drop the cached edge graph so the next read re-extracts (definitions
      *  may have changed, or chaperone edges arrived). Also drops the example
      *  corpus index — it is derived from the taught states like the graph. */
+    private hologramDirty = true;
+
     invalidateRelations(): void {
       this.relationsCache = null;
       this.unsplitRelationsCache = null;
       this.senseAssignmentCache = null;
       this.exampleIndex = null;
+      this.hologramDirty = true;
       this.relationsMutationEpoch += 1;
+    }
+
+    /** Update `sourceClasses` and `strength` on an existing edge in `relationsCache` in O(|E|) (~0.4 ms)
+     *  without re-running 130k-edge `mergeRelations`, `refreshHypothesisEdges`, or `rebuildRelationalHologram`. */
+    private patchCachedEdgeMeta(subject: string, predicate: string, object: string): boolean {
+      if (this.relationsCache === null || this.senseSplit) return false;
+      const key = edgeKey(subject, predicate, object);
+      const next: Relation[] = new Array(this.relationsCache.length);
+      let patched = false;
+      for (let i = 0; i < this.relationsCache.length; i += 1) {
+        const rel = this.relationsCache[i];
+        if (rel.subject === subject && rel.predicate === predicate && rel.object === object) {
+          const classes = this.classesFor(rel);
+          next[i] = {
+            ...rel,
+            sourceClasses: classes,
+            strength: Math.max(0.1, corroborationConfidence(classes) + (this.edgeConfidence.get(key) ?? 0))
+          };
+          patched = true;
+        } else {
+          next[i] = rel;
+        }
+      }
+      if (!patched) return false;
+      this.relationsCache = next;
+      this.unsplitRelationsCache = next;
+      this.relationsMutationEpoch += 1;
+      return true;
     }
 
     /**
@@ -380,11 +411,10 @@ export function RelationsMixin<TBase extends Constructor<TeacherAgentCore & Cros
         );
       }
 
-      // Seed the cache from the work just done instead of discarding it: the
-      // reconcile above already paid for the full-deck extraction and the
-      // authored pool, and the next relations() read would otherwise repeat
-      // both at 20k-deck scale for an identical result.
-      this.buildRelationsCache(extracted, authored);
+      // Mark cache invalid so background batches (`ingestRelationBatch` every
+      // 5 training cycles) do not eagerly rebuild 130k merged edges on ticks
+      // where no query reads `relations()`.
+      this.invalidateRelations();
       return { accepted, conflicts: conflicts.length, denied };
     }
 
@@ -446,9 +476,11 @@ export function RelationsMixin<TBase extends Constructor<TeacherAgentCore & Cros
       // graph (MDL abstraction, §9) — flag-gated, deterministic.
       this.refreshInducedConcepts();
       const tG = Date.now();
-      this.rebuildRelationalHologram();
+      // Phase 17D: Defer 130k-edge FHRR hologram binding until `relationalScore`
+      // or `relationalCandidates` is actually queried (`ensureHologramBuilt()`).
+      this.hologramDirty = true;
       if (process.env.OBSERVER_PROFILE_REBUILD === '1') {
-        console.log(`[rebuild]   merge+classes ${tH - tMerge} ms · hypotheses ${tI - tH} ms · induced ${tG - tI} ms · hologram ${Date.now() - tG} ms`);
+        console.log(`[rebuild]   merge+classes ${tH - tMerge} ms · hypotheses ${tI - tH} ms · induced ${tG - tI} ms · hologram deferred`);
       }
       return this.relationsCache;
     }
@@ -633,7 +665,11 @@ export function RelationsMixin<TBase extends Constructor<TeacherAgentCore & Cros
       this.edgeSourcesEpoch += 1;
       // M5 (22.4): corroboration PROMOTES a standing hypothesis — the second
       // independent class is exactly the promotion gate.
+      const hypEpochBefore = this.hypothesisEdgesEpoch;
       this.promoteHypothesisIfCorroborated(subject, predicate, object);
+      if (this.hypothesisEdgesEpoch === hypEpochBefore && this.patchCachedEdgeMeta(subject, predicate, object)) {
+        return;
+      }
       this.invalidateRelations();
     }
 
@@ -757,6 +793,7 @@ export function RelationsMixin<TBase extends Constructor<TeacherAgentCore & Cros
       if (!current.includes(sourceClass)) return;
       this.edgeSources.set(key, current.filter((cls) => cls !== sourceClass));
       this.edgeSourcesEpoch += 1;
+      if (this.patchCachedEdgeMeta(subject, predicate, object)) return;
       this.invalidateRelations();
     }
 
@@ -777,25 +814,35 @@ export function RelationsMixin<TBase extends Constructor<TeacherAgentCore & Cros
      * only for edges that already exist — an utterance never invents an edge.
      */
     protected noteConversationEvidence(text: string): void {
-      if (text.trim().length === 0) return;
-      const tokens = new Set(tokenizeText(text).map(singularize));
+      const trimmed = text.trim();
+      if (trimmed.length === 0 || /\?\s*$/.test(trimmed)) return;
+      const tokens = new Set(tokenizeText(trimmed).map(singularize));
       if (tokens.size === 0) return;
       // Deck objects are often plural ("wings", "legs") — match the raw form
       // or its singular ("the bird has wings" covers both).
       const mentioned = (word: string): boolean => tokens.has(word) || tokens.has(singularize(word));
       const relations = this.relations();
-      let changed = false;
+      const changedEdges: Array<{ subject: string; predicate: string; object: string }> = [];
       for (const relation of relations) {
         if (!mentioned(relation.subject) || !mentioned(relation.object)) continue;
-        if (!evidenceInText(text, relation.subject, relation.predicate, relation.object)) continue;
+        if (!evidenceInText(trimmed, relation.subject, relation.predicate, relation.object)) continue;
         const key = edgeKey(relation.subject, relation.predicate, relation.object);
         const current = this.edgeSources.get(key) ?? [];
         if (current.includes('conversation')) continue;
         this.edgeSources.set(key, [...current, 'conversation']);
         this.edgeSourcesEpoch += 1;
-        changed = true;
+        changedEdges.push({ subject: relation.subject, predicate: relation.predicate, object: relation.object });
       }
-      if (changed) this.invalidateRelations();
+      if (changedEdges.length > 0) {
+        let allPatched = true;
+        for (const e of changedEdges) {
+          if (!this.patchCachedEdgeMeta(e.subject, e.predicate, e.object)) {
+            allPatched = false;
+            break;
+          }
+        }
+        if (!allPatched) this.invalidateRelations();
+      }
     }
 
     /** Rebuild the distributed-vector view from the current relation graph. */
@@ -861,10 +908,25 @@ export function RelationsMixin<TBase extends Constructor<TeacherAgentCore & Cros
       return this.relations().filter((r) => r.subject === word);
     }
 
+    protected ensureHologramBuilt(): void {
+      this.ensureRelationsBuilt();
+      if (this.hologramDirty || this.relationalHologram === null) {
+        this.hologramDirty = false;
+        this.rebuildRelationalHologram();
+      }
+    }
+
     /** The distributed-vector unbind+cleanup score (P1) — the graded closed-form
      *  signal the operators hedge on. 0 when the subject has no bound trace. */
     relationalScore(subject: string, predicate: string, object: string): number {
+      this.ensureHologramBuilt();
       return this.relationalHologram?.scoreOf(subject, predicate, object) ?? 0;
+    }
+
+    /** Top-K graded holographic candidates for `(subject, predicate)`. */
+    relationalCandidates(subject: string, predicate: string, topK = 3): Array<{ object: string; score: number }> {
+      this.ensureHologramBuilt();
+      return this.relationalHologram?.candidates(subject, predicate, topK, 0) ?? [];
     }
 
     // ── Edge confidence + confirmed-false store (P8) ─────────────────────────
@@ -892,7 +954,7 @@ export function RelationsMixin<TBase extends Constructor<TeacherAgentCore & Cros
       const current = (this.edgeConfidence.get(key) ?? 0) + delta;
       this.edgeConfidence.set(key, Math.max(-0.9, current));
       this.edgeConfidenceEpoch += 1;
-      // The overlay is applied at graph-build time — a bump must force a rebuild.
+      if (this.patchCachedEdgeMeta(subject, predicate, object)) return;
       this.invalidateRelations();
     }
 

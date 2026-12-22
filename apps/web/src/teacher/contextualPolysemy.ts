@@ -54,6 +54,11 @@ const CONTEXT_STOPWORDS = new Set([
   'conceptnet', 'corpus', 'curriculum', 'definition'
 ]);
 
+const GENERIC_DEF_STEMS = new Set([
+  'larg', 'small', 'long', 'short', 'high', 'low', 'good', 'bad', 'many', 'much', 'more', 'less',
+  'person', 'peopl', 'thing', 'place', 'part', 'form', 'kind', 'type', 'group', 'object',
+  'make', 'made', 'have', 'used', 'someth', 'someon', 'other', 'usual', 'often', 'onli'
+]);
 const POLYSEMY_HASSE_CACHE = new WeakMap<readonly Relation[], DivisorHasseLattice>();
 const POLYSEMY_GRAPH_STATS_CACHE = new WeakMap<
   readonly Relation[],
@@ -287,12 +292,16 @@ export function resolveContextualPolysemy(
   );
   if (ctxStems.length === 0) return null;
 
-  // Precompute stems of each context word's own definition (`river` -> `natural stream of water flowing over land...`):
+  // Precompute specific content stems of each context word's own definition (`river` -> `natural, stream, water, creek`):
   const ctxDefinitionStems = new Set<string>();
   for (const cw of ctxTokens) {
     const cDef = options.definitionOf?.(cw) ?? '';
     if (cDef.length > 0) {
-      for (const st of contextStemsOf(cDef)) ctxDefinitionStems.add(st);
+      for (const st of contextStemsOf(cDef)) {
+        if (!GENERIC_DEF_STEMS.has(st) && st !== stemProceduralToken(parsed.word)) {
+          ctxDefinitionStems.add(st);
+        }
+      }
     }
   }
   const lattice = cachedLatticeOf(options.unsplitRelations);
@@ -312,32 +321,36 @@ export function resolveContextualPolysemy(
       if (neighborhood.has(st)) hits += 1;
     }
 
-    // Reverse definition & Hasse taxonomic coupling (`river`/`water` <-> `slope`/`ridge`/`landform` vs `business`/`funds`):
-    let structuralCoupling = 0;
+    // Specific secondary definition overlap (e.g. `river` definition has `natural` matching `ridge` definition `natural elevation`):
+    let defBridgeHits = 0;
+    for (const st of ctxDefinitionStems) {
+      if (neighborhood.has(st)) defBridgeHits += 1;
+    }
+    const defBridgeBonus = Math.min(1.8, defBridgeHits * 0.85);
+
+    // Take MAX (never sum!) across `reading.parents` so senses with 10 clustered ConceptNet parents
+    // do not receive a 10x multi-parent inflation over 1-parent senses (`ridge`, `slope`):
+    let bestParentCoupling = 0;
     for (const parent of reading.parents) {
+      let pScore = 0;
       const pStem = stemProceduralToken(parent);
-      if (ctxDefinitionStems.has(pStem)) structuralCoupling += 0.65;
-      // Specific 1-hop hypernyms of `parent` (`slope -> land/ground`, `business -> organization`):
-      for (const r of stats.bySubject.get(parent) ?? []) {
-        if (r.predicate === 'is-a' && (stats.childCount.get(r.object) ?? 0) <= 45) {
-          if (ctxDefinitionStems.has(stemProceduralToken(r.object))) {
-            structuralCoupling += 0.45;
-          }
-        }
-      }
+      if (ctxDefinitionStems.has(pStem)) pScore += 0.75;
       for (const cw of ctxTokens) {
         const icSim = lattice.icSimilarity(cw, parent);
-        if (icSim >= 0.4) structuralCoupling += 0.75 * icSim;
-        // Direct non-is-a edge between context word and parent:
-        const hasDirectLink =
-          (stats.bySubject.get(cw) ?? []).some((e) => e.object === parent) ||
-          (stats.bySubject.get(parent) ?? []).some((e) => e.object === cw);
-        if (hasDirectLink) structuralCoupling += 0.8;
+        if (icSim >= 0.65) pScore = Math.max(pScore, 0.85 * icSim);
+        // Direct non-hub edge between context word and specific parent (`<= 25` outgoing edges):
+        if ((stats.outDegree.get(parent) ?? 0) <= 25) {
+          const hasDirectLink =
+            (stats.bySubject.get(cw) ?? []).some((e) => e.object === parent) ||
+            (stats.bySubject.get(parent) ?? []).some((e) => e.object === cw);
+          if (hasDirectLink) pScore = Math.max(pScore, 0.9);
+        }
       }
+      if (pScore > bestParentCoupling) bestParentCoupling = pScore;
     }
 
     const coverage = hits / ctxStems.length;
-    const contextSupport = hits * 1.3 + coverage + structuralCoupling;
+    const contextSupport = hits * 1.5 + coverage + defBridgeBonus + bestParentCoupling;
     if (contextSupport > maxContextSupport) maxContextSupport = contextSupport;
     const primes = options.senseAssignment?.signatures[reading.key];
     return {

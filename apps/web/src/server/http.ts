@@ -503,6 +503,8 @@ export function startHttpServer(
       sendText(res, 500, err instanceof Error ? err.message : String(err));
     }
   });
+  http.keepAliveTimeout = 65_000;
+  http.headersTimeout = 66_000;
   http.listen(port, host, () => {
     // eslint-disable-next-line no-console
     console.log(`[observer-server] listening on http://${host}:${port}`);

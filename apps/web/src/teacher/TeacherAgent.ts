@@ -1880,9 +1880,9 @@ export class TeacherAgent extends TeacherAgentComposed {
       // The graded distributed-vector fallback (P1): used only when the
       // symbolic graph above is silent — never overrides a grounded edge.
       relationalScore: (subject, predicate, object) =>
-        this.relationalHologram?.scoreOf(subject, predicate, object) ?? 0,
+        this.relationalScore(subject, predicate, object),
       relationalRecall: (subject, predicate, topK) =>
-        this.relationalHologram?.candidates(subject, predicate, topK ?? 3, 0) ?? [],
+        this.relationalCandidates(subject, predicate, topK ?? 3),
       beliefAbout: (word) => this.beliefAboutForOperator(word),
       activeGoals: () => this.activeGoalView().map((g) => ({ target: g.target, reason: g.reason })),
       goalHistory: () => this.goalHistorySnapshot()
