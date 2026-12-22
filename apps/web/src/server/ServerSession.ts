@@ -980,7 +980,11 @@ export class ServerSession {
   private knowledgeState(teacher: TeacherAgent | null): ServerState['knowledge'] {
     if (teacher === null) return null;
     try {
-      const report = this.trainingLoop?.statistics().entropy ?? this.cachedEntropy(teacher);
+      const report =
+        this.trainingLoop !== null && this.trainingLoop.running
+          ? this.trainingLoop.statistics().entropy
+          : (this.trainingLoop?.statistics().entropy ?? this.cachedEntropy(teacher));
+      if (report === null) return null;
       return {
         concepts: report.concepts,
         total: report.total,

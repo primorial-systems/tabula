@@ -274,10 +274,6 @@ export class TrainingLoop {
     }
     const feedEvery = this.options.curriculumEvery ?? CURRICULUM_EVERY;
     const entropyEvery = this.options.entropyEvery ?? ENTROPY_EVERY;
-    if (entropyEvery > 0) {
-      const first = this.entropyStep();
-      if (first !== null) this.options.onEvents?.([first]);
-    }
     // ONE BAD CYCLE MUST NOT END THE CLASSROOM. The loop used to have a
     // single try around the whole `while`, so the first exception anywhere
     // in it — one malformed corpus row, one arithmetic step that threw —
@@ -333,8 +329,8 @@ export class TrainingLoop {
           }
           if (entropyEvery > 0 && this.stats.cycles % entropyEvery === 0 && !controller.signal.aborted) {
             await this.yieldWithPriority();
-            const measured = this.entropyStep();
-            if (measured !== null) this.options.onEvents?.([measured]);
+            const measured = await this.entropyStepAsync(controller.signal);
+            if (measured !== null && !controller.signal.aborted) this.options.onEvents?.([measured]);
             await this.yieldWithPriority();
           }
           this.options.onCycle?.(this.statistics());
@@ -391,10 +387,15 @@ export class TrainingLoop {
    * the number the whole design predicts should fall as channels open. A
    * readout: nothing in the observer moves. Never throws.
    */
-  private entropyStep(): LearningEvent | null {
+  private async entropyStepAsync(signal?: AbortSignal): Promise<LearningEvent | null> {
     try {
       const previous = this.stats.entropy;
-      const report = this.teacher.networkEntropy({ topN: 10 });
+      const report = await this.teacher.networkEntropyAsync(
+        { topN: 10 },
+        () => this.yieldWithPriority(),
+        () => signal?.aborted === true
+      );
+      if (signal?.aborted) return null;
       this.stats.entropy = report;
       this.stats.entropyDelta =
         previous === null

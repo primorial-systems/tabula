@@ -102,6 +102,11 @@ export interface CrossFacultyApi {
   // ── relations ───────────────────────────────────────────────────────────
   relations(): Relation[];
   networkEntropy(options?: { concepts?: ReadonlySet<string>; topN?: number }): NetworkEntropyReport;
+  networkEntropyAsync(
+    options?: { concepts?: ReadonlySet<string>; topN?: number },
+    yieldSlice?: () => Promise<void>,
+    shouldAbort?: () => boolean
+  ): Promise<NetworkEntropyReport>;
   conceptEntropies(options?: { concepts?: ReadonlySet<string> }): ConceptEntropy[];
   addEdgeSource(subject: string, predicate: string, object: string, sourceClass: SourceClass): void;
   bumpEdge(subject: string, predicate: string, object: string, delta: number): void;

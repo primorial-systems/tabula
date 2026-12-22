@@ -44,6 +44,8 @@ export function MotivationMixin<TBase extends Constructor<TeacherAgentCore & Cro
   return class MotivationFaculty extends Base {
     protected driveTemperatureLaw: 'linear' | 'dark-trap' = 'dark-trap';
     protected curiosityPolicy: 'kirchhoff' | 'deficit' = 'kirchhoff';
+    private cachedKirchhoffEpoch = -1;
+    private cachedKirchhoffRanked: RankedKirchhoffQuestion[] = [];
 
     /** Select `'kirchhoff'` (E[ΔH_Kirchhoff] active closure) or `'deficit'` (legacy encounter/miss order). */
     setCuriosityPolicy(policy: 'kirchhoff' | 'deficit'): void {
@@ -67,11 +69,19 @@ export function MotivationMixin<TBase extends Constructor<TeacherAgentCore & Cro
           concepts
         });
       }
-      return discoverKirchhoffCuriosityQuestions({
+      if (concepts === undefined && this.cachedKirchhoffEpoch === this.relationsMutationEpoch && this.negations.length === 0) {
+        return this.cachedKirchhoffRanked;
+      }
+      const discovered = discoverKirchhoffCuriosityQuestions({
         relations: this.relations(),
         negations: this.negations,
         concepts
       });
+      if (concepts === undefined && this.negations.length === 0) {
+        this.cachedKirchhoffEpoch = this.relationsMutationEpoch;
+        this.cachedKirchhoffRanked = discovered;
+      }
+      return discovered;
     }
 
     /** Select `'linear'` (legacy T_MIN=0.05 floor) or `'dark-trap'` (`T(0)=0` quadratic-zero absorbing state). */

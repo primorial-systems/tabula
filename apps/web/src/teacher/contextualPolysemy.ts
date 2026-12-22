@@ -203,20 +203,23 @@ function buildSenseNeighborhoodStems(
   const cleanGloss = humanizeReadingGloss(reading);
   const bag: string[] = [cleanGloss, ...reading.parents];
 
-  for (const parent of reading.parents) {
+  // Expand only the lead parent + specific low-fan-in parents (`<= 15` is-a children)
+  // so 10-parent ConceptNet union-find clusters do not pull in generic `place`/`area`/`water` noise:
+  const specificParents = reading.parents.filter(
+    (p, idx) => idx === 0 || (stats.childCount.get(p) ?? 0) <= 15
+  );
+  for (const parent of specificParents) {
     const def = wordDefinitions?.(parent) ?? '';
     if (def.length > 0) bag.push(def);
     for (const anc of ancestors(unsplitRelations, parent, denied)) {
-      // Skip ultra-broad taxonomic hubs (`thing`, `object`, `place`, `matter`, `entity`) so they don't pollute sense specificity:
-      if (anc !== parent && (stats.childCount.get(anc) ?? 0) > 35) continue;
+      if (anc !== parent && (stats.childCount.get(anc) ?? 0) > 20) continue;
       bag.push(anc);
-      if ((stats.childCount.get(anc) ?? 0) <= 20) {
+      if ((stats.childCount.get(anc) ?? 0) <= 12) {
         const ancDef = wordDefinitions?.(anc) ?? '';
         if (ancDef.length > 0) bag.push(ancDef);
       }
     }
-    // Only include outgoing edges of specific non-hub parents (`<= 25` edges):
-    if ((stats.outDegree.get(parent) ?? 0) <= 25) {
+    if ((stats.outDegree.get(parent) ?? 0) <= 15) {
       for (const r of stats.bySubject.get(parent) ?? []) {
         bag.push(r.object);
       }

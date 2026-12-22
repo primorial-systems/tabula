@@ -54,6 +54,7 @@
  */
 import type { Negation, Relation, RelationPredicate } from './relations';
 import { classesOf, hedgeFor } from './corroboration';
+import { suppressedReverseIsAEdges } from './hasseLattice';
 import { shannonEntropyBits } from '@primorial/tabula-core';
 
 /** The questions the operator layer can ask about any concept. */
@@ -181,10 +182,14 @@ function measure(input: NetworkEntropyInput): { report: NetworkEntropyReport; pe
   const started = Date.now();
   const topN = input.topN ?? 20;
   const denied = new Set(input.negations.map((n) => key3(n.subject, n.predicate, n.object)));
+  const suppressedReverse = suppressedReverseIsAEdges(input.relations);
   // Indexes, built once.
   const bySubjectPredicate = new Map<string, Relation[]>();
   const isAParents = new Map<string, string[]>();
   for (const edge of input.relations) {
+    if (edge.predicate === 'is-a' && suppressedReverse.has(`${edge.subject}\u0000${edge.object}`)) {
+      continue;
+    }
     const k = `${edge.subject}\u0000${edge.predicate}`;
     const list = bySubjectPredicate.get(k) ?? [];
     list.push(edge);
@@ -346,6 +351,206 @@ function measure(input: NetworkEntropyInput): { report: NetworkEntropyReport; pe
 /** Measure the network. Pure; O(edges + concepts × slots × ancestors). */
 export function networkEntropy(input: NetworkEntropyInput): NetworkEntropyReport {
   return measure(input).report;
+}
+
+/**
+ * Cooperative time-sliced `networkEntropy` (`<= 8 ms` slices) for the background
+ * server training loop so 42k-word / 130k-edge entropy readouts never block live
+ * `/api/chat` requests.
+ */
+export async function networkEntropyAsync(
+  input: NetworkEntropyInput,
+  yieldSlice?: () => Promise<void>,
+  shouldAbort?: () => boolean
+): Promise<NetworkEntropyReport> {
+  const yieldFn =
+    yieldSlice ??
+    (() =>
+      new Promise<void>((resolve) =>
+        typeof setImmediate === 'function' ? setImmediate(resolve) : setTimeout(resolve, 0)
+      ));
+  const started = Date.now();
+  let sliceStart = started;
+  const topN = input.topN ?? 20;
+  const denied = new Set(input.negations.map((n) => key3(n.subject, n.predicate, n.object)));
+  const suppressedReverse = suppressedReverseIsAEdges(input.relations);
+
+  const bySubjectPredicate = new Map<string, Relation[]>();
+  const isAParents = new Map<string, string[]>();
+  for (let i = 0; i < input.relations.length; i += 1) {
+    const edge = input.relations[i];
+    if (edge.predicate === 'is-a' && suppressedReverse.has(`${edge.subject}\u0000${edge.object}`)) {
+      continue;
+    }
+    const k = `${edge.subject}\u0000${edge.predicate}`;
+    const list = bySubjectPredicate.get(k);
+    if (list === undefined) bySubjectPredicate.set(k, [edge]);
+    else list.push(edge);
+    if (edge.predicate === 'is-a' && !denied.has(key3(edge.subject, 'is-a', edge.object))) {
+      const parents = isAParents.get(edge.subject);
+      if (parents === undefined) isAParents.set(edge.subject, [edge.object]);
+      else parents.push(edge.object);
+    }
+    if ((i & 4095) === 4095 && Date.now() - sliceStart >= 8) {
+      if (shouldAbort?.() === true) break;
+      await yieldFn();
+      if (shouldAbort?.() === true) break;
+      sliceStart = Date.now();
+    }
+  }
+
+  const deniedBySlot = new Map<string, Set<string>>();
+  for (const n of input.negations) {
+    const k = `${n.subject}\u0000${n.predicate}`;
+    const set = deniedBySlot.get(k) ?? new Set<string>();
+    set.add(n.object);
+    deniedBySlot.set(k, set);
+  }
+
+  const ancestorMemo = new Map<string, string[]>();
+  const ancestorsOf = (word: string): string[] => {
+    const cached = ancestorMemo.get(word);
+    if (cached !== undefined) return cached;
+    const reached: string[] = [];
+    const seen = new Set<string>([word]);
+    let frontier = [word];
+    for (let depth = 0; depth < IS_A_MAX_DEPTH && frontier.length > 0; depth += 1) {
+      const next: string[] = [];
+      for (const w of frontier) {
+        for (const parent of isAParents.get(w) ?? []) {
+          if (seen.has(parent)) continue;
+          seen.add(parent);
+          reached.push(parent);
+          next.push(parent);
+        }
+      }
+      frontier = next;
+    }
+    ancestorMemo.set(word, reached);
+    return reached;
+  };
+
+  const mentions = new Map<string, number>();
+  if (input.gapCounts !== undefined) {
+    for (const [utterance, count] of input.gapCounts) {
+      for (const token of new Set(utterance.toLowerCase().split(/[^a-z']+/).filter((t) => t.length > 1))) {
+        mentions.set(token, (mentions.get(token) ?? 0) + count);
+      }
+    }
+  }
+
+  const byState: Record<SlotState, number> = {
+    certain: 0,
+    'single-source': 0,
+    weakened: 0,
+    inherited: 0,
+    conflicted: 0,
+    unknown: 0
+  };
+  const bySlot: Record<string, number> = { definition: 0 };
+  for (const p of ENTROPY_SLOTS) bySlot[p] = 0;
+  const topCandidates: Array<{ word: string; bits: number; weight: number }> = [];
+  let conceptCount = 0;
+  let total = 0;
+  let weightedTotal = 0;
+
+  for (let idx = 0; idx < input.words.length; idx += 1) {
+    const entry = input.words[idx];
+    const word = entry.word.toLowerCase();
+    if (input.concepts !== undefined && !input.concepts.has(word)) continue;
+    conceptCount += 1;
+    let bits = 0;
+    const ancestors = ancestorsOf(word);
+    for (const predicate of ENTROPY_SLOTS) {
+      const slotKey = `${word}\u0000${predicate}`;
+      const rawOwn = bySubjectPredicate.get(slotKey) ?? [];
+      const own = rawOwn.length === 0 ? rawOwn : rawOwn.filter((e) => !denied.has(key3(word, predicate, e.object)));
+      const deniedObjects = deniedBySlot.get(slotKey);
+      let conflicted = false;
+      let inherited = false;
+      if (deniedObjects !== undefined && deniedObjects.size > 0) {
+        for (const e of rawOwn) {
+          if (deniedObjects.has(e.object)) {
+            conflicted = true;
+            break;
+          }
+        }
+      }
+      if (!conflicted && own.length === 0 && ancestors.length === 0) {
+        byState.unknown += 1;
+        bits += 1;
+        bySlot[predicate] += 1;
+        continue;
+      }
+      const reached = new Map<string, number>();
+      if (!conflicted) {
+        for (const e of own) {
+          const hedge = hedgeFor(classesOf(e), e.strength ?? 1);
+          const conf =
+            hedge === ''
+              ? SLOT_CONFIDENCE.certain
+              : hedge === 'I think'
+                ? SLOT_CONFIDENCE['single-source']
+                : SLOT_CONFIDENCE.weakened;
+          if ((reached.get(e.object) ?? 0) < conf) reached.set(e.object, conf);
+        }
+        for (const ancestor of ancestors) {
+          if (predicate === 'is-a' && !reached.has(ancestor) && !denied.has(key3(word, 'is-a', ancestor))) {
+            reached.set(ancestor, SLOT_CONFIDENCE.inherited);
+            inherited = true;
+          }
+          const up = bySubjectPredicate.get(`${ancestor}\u0000${predicate}`);
+          if (up === undefined || up.length === 0) continue;
+          for (const e of up) {
+            if (denied.has(key3(word, predicate, e.object))) continue;
+            if (denied.has(key3(ancestor, predicate, e.object))) continue;
+            inherited = true;
+            if (!reached.has(e.object)) reached.set(e.object, SLOT_CONFIDENCE.inherited);
+          }
+        }
+      }
+      const state = slotState(own, conflicted, inherited);
+      byState[state] += 1;
+      let sum = 0;
+      for (const conf of reached.values()) sum += conf;
+      const slotBits = conflicted ? 1 : closureBits(sum);
+      bits += slotBits;
+      bySlot[predicate] += slotBits;
+    }
+    const definitionState: SlotState = entry.definition.trim().length > 0 ? 'certain' : 'unknown';
+    byState[definitionState] += 1;
+    bits += SLOT_BITS[definitionState];
+    bySlot.definition += SLOT_BITS[definitionState];
+
+    const weight = 1 + (mentions.get(word) ?? 0);
+    total += bits;
+    weightedTotal += weight * bits;
+    topCandidates.push({ word, bits, weight });
+
+    if ((idx & 255) === 255 && Date.now() - sliceStart >= 10) {
+      if (shouldAbort?.() === true) break;
+      await yieldFn();
+      if (shouldAbort?.() === true) break;
+      sliceStart = Date.now();
+    }
+  }
+
+  topCandidates.sort((a, b) => b.weight * b.bits - a.weight * a.bits || a.word.localeCompare(b.word));
+  const top = topCandidates.slice(0, topN).map(({ word, bits, weight }) => ({
+    word,
+    bits: round(bits),
+    weight
+  }));
+  return {
+    concepts: conceptCount,
+    total: round(total),
+    weightedTotal: round(weightedTotal),
+    mean: conceptCount === 0 ? 0 : round(total / conceptCount),
+    byState,
+    bySlot: Object.fromEntries(Object.entries(bySlot).map(([k, v]) => [k, round(v)])),
+    top,
+    ms: Date.now() - started
+  };
 }
 
 /** Per-concept detail (for the goal loop and the benches), most uncertain first. */

@@ -68,7 +68,13 @@ import {
 } from '../conceptSynthesis';
 import { conceptNetConfidenceBump, conceptNetWeightOf } from '../../curriculum/conceptnet';
 import type { RelationBatch } from '../../curriculum/types';
-import { conceptEntropies, networkEntropy, type ConceptEntropy, type NetworkEntropyReport } from '../networkEntropy';
+import {
+  conceptEntropies,
+  networkEntropy,
+  networkEntropyAsync,
+  type ConceptEntropy,
+  type NetworkEntropyReport
+} from '../networkEntropy';
 
 /**
  * H (Phase H): an induced concept node — MDL abstraction over the graph
@@ -525,6 +531,14 @@ export function RelationsMixin<TBase extends Constructor<TeacherAgentCore & Cros
      */
     networkEntropy(options: { concepts?: ReadonlySet<string>; topN?: number } = {}): NetworkEntropyReport {
       return networkEntropy(this.entropyInput(options));
+    }
+
+    async networkEntropyAsync(
+      options: { concepts?: ReadonlySet<string>; topN?: number } = {},
+      yieldSlice?: () => Promise<void>,
+      shouldAbort?: () => boolean
+    ): Promise<NetworkEntropyReport> {
+      return networkEntropyAsync(this.entropyInput(options), yieldSlice, shouldAbort);
     }
 
     /** Per-concept entropy, most uncertain (weighted) first. */
