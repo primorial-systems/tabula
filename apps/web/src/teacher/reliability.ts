@@ -216,6 +216,11 @@ export class GraderReliabilityModel {
     return fusionLambda(this.kernel, criteria);
   }
 
+  /** L2: expose the underlying unified TrustKernel (Phase 20.7). */
+  trustKernel(): TrustKernel {
+    return this.kernel;
+  }
+
   /** L2: a judge's trust lower bound (benches + introspection). */
   judgeTrust(judgeId: string, criteria: GradeCriteria): number {
     return this.kernel.trustLB(judgeId, criteria, judgeId === JUDGE_LLM ? PRIOR_RELIABILITY : 0);

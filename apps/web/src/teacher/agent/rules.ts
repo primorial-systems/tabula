@@ -77,6 +77,10 @@ import {
 import {
   type CompiledRule
 } from './support';
+import {
+  JUDGE_CORROBORATION_RULE,
+  ruleTrustCriteria
+} from '../trust';
 
 export function RulesMixin<TBase extends Constructor<TeacherAgentCore & CrossFacultyApi>>(Base: TBase) {
   return class RulesFaculty extends Base {
@@ -328,6 +332,13 @@ export function RulesMixin<TBase extends Constructor<TeacherAgentCore & CrossFac
         return;
       }
       this.ruleStore.adjustStrength(id, -RULE_GRADE_DELTA * Math.max(0, Math.min(1, weight)));
+      // Phase 20.7: record rule weakening/denial on unified TrustKernel.
+      this.reliabilityModel.trustKernel().record(
+        JUDGE_CORROBORATION_RULE,
+        ruleTrustCriteria(id, rule.origin),
+        false,
+        Math.max(0.1, Math.min(1, weight))
+      );
       // REVIEW FIX (Med2): P14 withdrawal symmetry — edges lose their
       // world-feedback credit on a weak grade; rules must too, or a
       // once-corroborated rule asserts flatly all the way to the floor.

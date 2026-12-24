@@ -346,6 +346,12 @@ export class TeacherAgentCore {
   protected unsplitRelationsCache: Relation[] | null = null;
   /** LLM-supplied (Chaperone) edges, reconciled and provenance-tagged. */
   protected chaperoneRelations: Relation[] = [];
+  /** P10 (Phase 15): relations re-mined from conversation traces during consolidation. */
+  protected consolidatedRelations: Relation[] = [];
+  /** P10 (Phase 15.2): canonical pair keys differentiated during consolidation. */
+  protected consolidatedPairKeys = new Set<string>();
+  /** P10 (Phase 15.3): creative trace IDs replayed during consolidation. */
+  protected consolidatedPatternTraceIds = new Set<string>();
   /**
    * Per-edge confidence overlay (P8): key = subject\u0000predicate\u0000object,
    * value = the signed delta applied over the derived graph's base strength

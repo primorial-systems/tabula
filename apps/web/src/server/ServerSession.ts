@@ -330,6 +330,7 @@ export class ServerSession {
       true
     );
     this.teacher = teacher;
+    await teacher.attachOptionalEnterpriseExtensions();
 
     const restored = await teacher.restoreFromPersistence();
     this.restored = restored.restored;

@@ -24,6 +24,10 @@ import {
   parseNegationStatement
 } from '../operators';
 import {
+  JUDGE_CORROBORATION_RULE,
+  ruleTrustCriteria
+} from '../trust';
+import {
   composeGrounded,
   criticize,
   groundedSubjects,
@@ -349,8 +353,18 @@ export function CreativeMixin<TBase extends Constructor<TeacherAgentCore & Cross
       // a weak one weakens, records the denial, and stops a doubly-denied
       // rule at the floor (never deleted).
       for (const ruleId of citedRules) {
-        if (delta > 0) this.ruleStore.addSourceClass(ruleId, 'world-feedback');
-        else if (delta < 0) this.weakenRule(ruleId, feedbackWeight);
+        if (delta > 0) {
+          this.ruleStore.addSourceClass(ruleId, 'world-feedback');
+          const r = this.ruleStore.get(ruleId);
+          this.reliabilityModel.trustKernel().record(
+            JUDGE_CORROBORATION_RULE,
+            ruleTrustCriteria(ruleId, r?.origin ?? 'induced'),
+            true,
+            Math.max(0.1, Math.min(1, feedbackWeight))
+          );
+        } else if (delta < 0) {
+          this.weakenRule(ruleId, feedbackWeight);
+        }
       }
       // The P7 grade ledger: this answer's producers (and the edges it cited —
       // consumed by P8's per-edge confidence) are recorded for surgical repair.

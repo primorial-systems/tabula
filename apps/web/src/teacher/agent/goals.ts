@@ -11,7 +11,7 @@ import type { TeacherAgent } from '../TeacherAgent';
 import { chooseGoal, discoverGoals, executeGoalStep, goalId, type LearningGoal, type GoalType } from '../plan';
 import { unansweredSelfQuestions, type ElaborationOptions } from '../elaboration';
 import type { Relation } from '../relations';
-import { behaviorTemperature, computeDrives, darkTrapBehaviorTemperature } from '../drives';
+import { behaviorTemperature, computeDrives, darkTrapBehaviorTemperature, evaluateIntrinsicDriveValence, type TemperatureLaw } from '../drives';
 import { sleep, type AutoLoopOptions, type AutoLoopHandle } from './support';
 
 /** What one pursued goal step did (TASKS.md #18) — the classroom loop's
@@ -151,7 +151,12 @@ export function GoalsMixin<TBase extends Constructor<TeacherAgentCore & CrossFac
     goalTemperature(): number {
       const measured = this.driveSignalsStatic();
       const drives = computeDrives(this.driveOverride === null ? measured : { ...measured, ...this.driveOverride });
-      const law = (this as unknown as { temperatureLawView?: () => 'linear' | 'dark-trap' }).temperatureLawView?.() ?? 'dark-trap';
+      const law = (this as unknown as { temperatureLawView?: () => TemperatureLaw }).temperatureLawView?.() ?? 'dark-trap';
+      if (law === 'valence-plenum') {
+        const recentTurns = this.workingMemory.recent(4).length;
+        const stimulusFlux = Math.min(1, recentTurns * 0.15);
+        return evaluateIntrinsicDriveValence(drives, { stimulusFlux }).explorationTemperature;
+      }
       return law === 'dark-trap'
         ? darkTrapBehaviorTemperature(drives)
         : behaviorTemperature(drives);

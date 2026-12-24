@@ -203,4 +203,9 @@ describe('Phase 9A Falsification Gate: @primorial/tabula-mcp JSON-RPC 2.0 Server
 
     expect(p95).toBeLessThan(10.0);
   });
+
+  test('auto-discovers optional @primorial/tabula-enterprise or falls back to Open-Core cleanly', () => {
+    const suite = server.getExtensionSuite();
+    expect(['tabula-open-core-v2', 'tabula-enterprise-v2']).toContain(suite.suiteName);
+  });
 });

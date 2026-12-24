@@ -298,6 +298,12 @@ export {
 export {
   selectResonantInstruction,
   coherenceSurplusAgencyBudget,
+  computeIntrinsicObserverValence,
+  hellingerCoResonance,
   type ResonantInstructionDescriptor,
-  type ResonantSelectionResult
+  type ResonantSelectionResult,
+  type ObserverMotivationalRegime,
+  type IntrinsicObserverValenceInput,
+  type IntrinsicObserverValenceReport,
+  type HellingerCoResonanceReport
 } from './ResonantAgencyGovernor';

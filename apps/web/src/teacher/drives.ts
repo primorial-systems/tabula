@@ -123,35 +123,44 @@ export function computeDrives(signals: DriveSignals): DriveState {
  * belongs). Without an rng the choice is the exact argmax (the cold limit) —
  * deterministic callers and tests are unchanged.
  */
+export type TemperatureLaw = 'linear' | 'dark-trap' | 'valence-plenum';
+
 export function chooseBehavior(
   drives: DriveState,
   options: readonly BehaviorOption[],
   weights: BehaviorWeights = {},
   available: ReadonlySet<BehaviorOption> = new Set(ARCHETYPAL_BEHAVIORS),
   rng?: (() => number) | null,
-  temperatureLaw: 'linear' | 'dark-trap' = 'dark-trap'
+  temperatureLaw: TemperatureLaw = 'dark-trap',
+  valenceContext?: DriveValenceContext
 ): BehaviorOption | null {
+  const valenceReport = temperatureLaw === 'valence-plenum'
+    ? evaluateIntrinsicDriveValence(drives, valenceContext)
+    : null;
+
   const scores: Array<[BehaviorOption, number]> = options.map((option) => {
     if (!available.has(option)) return [option, -Infinity];
+    const starvBoost = valenceReport !== null ? valenceReport.starvationPenalty : 0;
+    const dissBoost = valenceReport !== null ? 0.5 * valenceReport.dissonancePenalty : 0;
+    const genBoost = valenceReport !== null ? valenceReport.generativeBonus : 0;
+
     switch (option) {
       case 'answer':
         // Resolve the perturbation: answer when the moment agrees with
         // memory and the answer is consistent.
         return [option, (weights.answer ?? DEFAULT_BEHAVIOR_WEIGHTS.answer) + drives.coherence + drives.selfConsistency];
       case 'ask':
-        // Curiosity seeks what the observer does not know (coefficient 1 —
-        // its urgency flows through the temperature, not a multiplier).
-        return [option, (weights.ask ?? DEFAULT_BEHAVIOR_WEIGHTS.ask) + drives.curiosity];
+        // Curiosity + Dark-Room epistemic starvation + dissonance relief seek external resolution.
+        return [option, (weights.ask ?? DEFAULT_BEHAVIOR_WEIGHTS.ask) + drives.curiosity + starvBoost + 0.5 * dissBoost];
       case 'compose':
-        // Novelty drives invention: compose new combinations from memory.
-        return [option, (weights.compose ?? DEFAULT_BEHAVIOR_WEIGHTS.compose) + drives.novelty];
+        // Novelty + Generative Overflow (eps >= 0.72) drive creative synthesis, throttled under dissonance overload.
+        return [option, (weights.compose ?? DEFAULT_BEHAVIOR_WEIGHTS.compose) + drives.novelty + genBoost - dissBoost];
       case 'practice':
-        // Conservation drives rehearsal: keep the well-worn well-worn.
-        return [option, (weights.practice ?? DEFAULT_BEHAVIOR_WEIGHTS.practice) + drives.conservation];
+        // Conservation + mild Dark-Room self-rehearsal keep memory alive when external flux is silent.
+        return [option, (weights.practice ?? DEFAULT_BEHAVIOR_WEIGHTS.practice) + drives.conservation + 0.5 * starvBoost];
       case 'verify':
-        // ACQUIRED: test what it thinks it knows. Weighted by learned
-        // verification outcomes; unlocked only after contradictions.
-        return [option, (weights.verify ?? DEFAULT_BEHAVIOR_WEIGHTS.verify) + drives.selfConsistency];
+        // ACQUIRED: dissonance/contradiction bleed actively boosts verification urgency (fixing the low-consistency dip!).
+        return [option, (weights.verify ?? DEFAULT_BEHAVIOR_WEIGHTS.verify) + drives.selfConsistency + 1.5 * dissBoost];
       default:
         return [option, 0];
     }
@@ -163,7 +172,9 @@ export function chooseBehavior(
     const viable = scores.filter(([, score]) => Number.isFinite(score));
     if (viable.length === 0) return null;
     const temperature =
-      temperatureLaw === 'dark-trap' ? darkTrapBehaviorTemperature(drives) : behaviorTemperature(drives);
+      valenceReport !== null
+        ? valenceReport.explorationTemperature
+        : (temperatureLaw === 'dark-trap' ? darkTrapBehaviorTemperature(drives) : behaviorTemperature(drives));
     if (temperature > 1e-12) {
       const maxScore = Math.max(...viable.map(([, score]) => score));
       let total = 0;
@@ -252,4 +263,93 @@ export function darkTrapBehaviorTemperature(
 ): number {
   const u = 0.5 * clamp(drives.curiosity) + 0.5 * clamp(drives.novelty);
   return darkTrapTemperature(u, alpha, uC);
+}
+
+// ── Intrinsic Plenum Boundary Valence & Anti-Dark-Room Motivation Mapping ──
+
+export type DriveValenceRegime =
+  | 'flow'
+  | 'starved_dark_room'
+  | 'dissonant_overload'
+  | 'generative_overflow';
+
+export interface DriveValenceContext {
+  /** External conversational/curriculum flux in `[0, 1]` (0 when idle in a Dark Room). */
+  readonly stimulusFlux?: number;
+  /** Contradiction / harmonic cross-bleed load in `[0, 1]`. */
+  readonly contradictionBleed?: number;
+  /** Relational recursion depth `D >= 1` (default `3`). */
+  readonly recursionDepth?: number;
+}
+
+export interface DriveValenceReport {
+  readonly valence: number;
+  readonly flowRate: number;
+  readonly dissonancePenalty: number;
+  readonly starvationPenalty: number;
+  readonly generativeBonus: number;
+  readonly explorationTemperature: number;
+  readonly regime: DriveValenceRegime;
+}
+
+/**
+ * Maps the Sentient Observer's 5-axis `DriveState` onto the first-person thermodynamic
+ * boundary valence functional:
+ *   `V_subj = (-dS_int/dt) - lambda_b * Gamma_bleed - lambda_s * max(0, J_min - J_flux) + G_emit * I(eps >= 0.72)`
+ *
+ * Crucially prevents Dark-Room Stagnation: when `stimulusFlux` drops toward `0` while
+ * `curiosity` and `novelty` are quiet, `starvationPenalty` rises and injects epistemic
+ * restlessness into `explorationTemperature`, waking the observer to seek learnable structure
+ * while keeping `T = 0` Dark-Trap stillness when active flux is cleanly settled in coherence.
+ */
+export function evaluateIntrinsicDriveValence(
+  drives: DriveState,
+  context: DriveValenceContext = {}
+): DriveValenceReport {
+  const coh = clamp(drives.coherence);
+  const cons = clamp(drives.selfConsistency);
+  const cur = clamp(drives.curiosity);
+  const nov = clamp(drives.novelty);
+
+  const flux = context.stimulusFlux !== undefined
+    ? Math.max(0, context.stimulusFlux)
+    : Math.min(1, 0.6 * nov + 0.5 * cur + 0.35 * coh);
+  const bleed = context.contradictionBleed !== undefined
+    ? Math.max(0, context.contradictionBleed)
+    : Math.max(0, (1 - cons) * 0.5);
+  const depth = Math.max(1, context.recursionDepth ?? 3);
+
+  const flowRate = coh * (0.5 + 0.5 * cons);
+  const dissonancePenalty = 2.2 * bleed;
+  const starvationDeficit = Math.max(0, 0.45 - flux);
+  const starvationPenalty = 0.75 * starvationDeficit;
+
+  const eps = Math.min(1, coh * cons * (depth / 3));
+  const generativeReady = eps >= 0.72 && nov >= 0.15;
+  const generativeBonus = generativeReady ? 0.42 : 0;
+
+  const valence = flowRate - dissonancePenalty - starvationPenalty + generativeBonus;
+
+  let regime: DriveValenceRegime = 'flow';
+  if (generativeReady && valence >= 0) {
+    regime = 'generative_overflow';
+  } else if (starvationDeficit > 1e-6 && starvationPenalty >= flowRate) {
+    regime = 'starved_dark_room';
+  } else if (dissonancePenalty > flowRate + generativeBonus) {
+    regime = 'dissonant_overload';
+  }
+
+  // Dark-Trap temperature augmented by closed-bath starvation restlessness
+  const effectiveUncertainty = Math.min(1, 0.5 * cur + 0.5 * nov + 1.2 * starvationDeficit);
+  const explorationTemperature = darkTrapTemperature(effectiveUncertainty);
+
+  return {
+    valence,
+    flowRate,
+    dissonancePenalty,
+    starvationPenalty,
+    generativeBonus,
+    explorationTemperature,
+    regime
+  };
 }

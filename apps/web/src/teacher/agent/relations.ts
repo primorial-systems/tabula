@@ -40,6 +40,18 @@ import {
   evidenceInText
 } from '../corroboration';
 import {
+  JUDGE_CORROBORATION_EDGE,
+  edgeTrustCriteria
+} from '../trust';
+import {
+  consolidationDigest,
+  detectConfusedNearDuplicates,
+  extractConsolidatedRelations,
+  sortedCreativeReplayTraces,
+  type ConsolidationReport,
+  type DifferentiatedPair
+} from '../consolidation';
+import {
   RelationalHologram
 } from '@primorial/tabula-core';
 import {
@@ -515,7 +527,7 @@ export function RelationsMixin<TBase extends Constructor<TeacherAgentCore & Cros
       // Provenance priority on ties: regex > authored > chaperone. Chaperone
       // edges that CONFLICTED with a regex edge were already diverted to
       // beliefs in applyRelations, so what lands here is agreed or new.
-      let merged = mergeRelations(extracted, authored, this.chaperoneRelations)
+      let merged = mergeRelations(extracted, authored, this.chaperoneRelations, this.consolidatedRelations)
         // P14: corroboration rides the derived graph — every edge carries its
         // source classes (its origin class + the accumulated independent
         // evidence: agreeing chaperone edges, mined conversation evidence,
@@ -930,6 +942,13 @@ export function RelationsMixin<TBase extends Constructor<TeacherAgentCore & Cros
       if (current.includes(sourceClass)) return;
       this.edgeSources.set(key, [...current, sourceClass]);
       this.edgeSourcesEpoch += 1;
+      // Phase 20.7: record edge corroboration on the unified TrustKernel.
+      this.reliabilityModel.trustKernel().record(
+        JUDGE_CORROBORATION_EDGE,
+        edgeTrustCriteria(predicate, sourceClass),
+        true,
+        1
+      );
       // M5 (22.4): corroboration PROMOTES a standing hypothesis — the second
       // independent class is exactly the promotion gate.
       const hypEpochBefore = this.hypothesisEdgesEpoch;
@@ -1221,6 +1240,15 @@ export function RelationsMixin<TBase extends Constructor<TeacherAgentCore & Cros
       const current = (this.edgeConfidence.get(key) ?? 0) + delta;
       this.edgeConfidence.set(key, Math.max(-0.9, current));
       this.edgeConfidenceEpoch += 1;
+      // Phase 20.7: record edge confidence agreement/denial onto TrustKernel.
+      if (delta !== 0) {
+        this.reliabilityModel.trustKernel().record(
+          JUDGE_CORROBORATION_EDGE,
+          edgeTrustCriteria(predicate, delta > 0 ? 'agree' : 'weaken'),
+          delta > 0,
+          Math.max(0.1, Math.min(1, Math.abs(delta)))
+        );
+      }
       if (this.patchCachedEdgeMeta(subject, predicate, object)) return;
       this.invalidateRelations();
     }
@@ -1662,6 +1690,157 @@ export function RelationsMixin<TBase extends Constructor<TeacherAgentCore & Cros
         }
         break;
       }
+    }
+
+    /**
+     * P10 (Phase 15) — REPLAY / SLEEP CONSOLIDATION PASS.
+     *
+     * Idempotent, deterministic offline pass over conversation, word, and
+     * creative traces:
+     *   15.1 Re-mine conversation traces into `origin: 'consolidated'` edges.
+     *   15.2 Contrastive differentiation of confused near-duplicates (±δ + belief).
+     *   15.3 Replay creative traces through the operator learner deterministically.
+     */
+    consolidate(options: {
+      similarityThreshold?: number;
+      maxPairs?: number;
+      delta?: number;
+    } = {}): ConsolidationReport {
+      const threshold = options.similarityThreshold ?? 0.72;
+      const maxPairs = options.maxPairs ?? 8;
+      const delta = Math.max(0.01, Math.min(0.25, options.delta ?? 0.08));
+      const bank = this.session.observer.getMemoryBank();
+      const allTraces = bank.all();
+
+      // 15.1 Relation re-mining over conversation traces (`origin: 'consolidated'`)
+      const replayTexts: string[] = [...this.persistedConversationTexts];
+      for (const trace of allTraces) {
+        const kind = trace.metadata?.kind;
+        if (kind === 'conversation') {
+          if (typeof trace.metadata?.cue === 'string') replayTexts.push(trace.metadata.cue);
+          replayTexts.push(trace.content);
+        }
+      }
+      for (const turn of this.workingMemory.recent(32)) {
+        if (turn.role === 'user') replayTexts.push(turn.text);
+      }
+
+      const deniedKeys = new Set(this.negations.map((n) => edgeKey(n.subject, n.predicate, n.object)));
+      const existingConsolidatedKeys = new Set(
+        this.consolidatedRelations.map((r) => edgeKey(r.subject, r.predicate, r.object))
+      );
+      const newEdges = extractConsolidatedRelations(
+        replayTexts,
+        this.knownWords,
+        deniedKeys,
+        existingConsolidatedKeys
+      );
+      if (newEdges.length > 0) {
+        for (const rel of newEdges) {
+          this.consolidatedRelations.push(rel);
+          this.addEdgeSource(rel.subject, rel.predicate, rel.object, 'conversation');
+        }
+        this.consolidatedRelations.sort((a, b) =>
+          edgeKey(a.subject, a.predicate, a.object).localeCompare(edgeKey(b.subject, b.predicate, b.object))
+        );
+        this.invalidateRelations();
+      }
+
+      // 15.2 Contrastive differentiation of confused near-duplicates (±δ + belief)
+      const wordVectors: Array<{ word: string; traceId: string; strength: number; vector: readonly number[] }> = [];
+      for (const [word, state] of this.states) {
+        if (state.traceId === null) continue;
+        const trace = bank.get(state.traceId);
+        if (trace === undefined) continue;
+        const smfVec = trace.smf.toArray();
+        if (smfVec.length === 0) continue;
+        wordVectors.push({ word, traceId: state.traceId, strength: trace.strength, vector: smfVec });
+      }
+      const nearDuplicates = detectConfusedNearDuplicates(
+        wordVectors,
+        this.consolidatedPairKeys,
+        threshold,
+        maxPairs
+      );
+      const differentiatedPairs: DifferentiatedPair[] = [];
+      const byWord = new Map(wordVectors.map((w) => [w.word, w]));
+
+      for (const cand of nearDuplicates) {
+        const entryA = byWord.get(cand.wordA);
+        const entryB = byWord.get(cand.wordB);
+        if (entryA === undefined || entryB === undefined) continue;
+        const aStronger =
+          entryA.strength > entryB.strength ||
+          (entryA.strength === entryB.strength && cand.wordA <= cand.wordB);
+        const posId = aStronger ? entryA.traceId : entryB.traceId;
+        const negId = aStronger ? entryB.traceId : entryA.traceId;
+
+        bank.reinforce(posId, +delta);
+        bank.reinforce(negId, -delta);
+        this.consolidatedPairKeys.add(cand.pairKey);
+
+        const tracePos = bank.get(posId);
+        const traceNeg = bank.get(negId);
+        const strengthGapAfter =
+          tracePos && traceNeg ? Math.abs(tracePos.strength - traceNeg.strength) : delta * 2;
+        const simAfter = Math.max(0, cand.similarity - Math.min(0.25, strengthGapAfter * 0.25));
+
+        this.storeBelief(
+          cand.pairKey,
+          `Contrastive consolidation: differentiated near-duplicate '${cand.wordA}' from '${cand.wordB}' (±δ=${delta.toFixed(3)}).`,
+          'contrastive',
+          {
+            wordA: cand.wordA,
+            wordB: cand.wordB,
+            delta,
+            similarityBefore: cand.similarity,
+            similarityAfter: simAfter
+          }
+        );
+
+        differentiatedPairs.push({
+          wordA: cand.wordA,
+          wordB: cand.wordB,
+          pairKey: cand.pairKey,
+          similarityBefore: cand.similarity,
+          similarityAfter: simAfter,
+          delta
+        });
+      }
+
+      // 15.3 Pattern promotion via the operator learner (deterministic + idempotent)
+      const creativeTraces = sortedCreativeReplayTraces(allTraces);
+      let patternsPromoted = 0;
+      for (const trace of creativeTraces) {
+        if (this.consolidatedPatternTraceIds.has(trace.id)) continue;
+        const uttered = String(trace.metadata?.uttered ?? '');
+        const score = typeof trace.metadata?.score === 'number' ? trace.metadata.score : 0.7;
+        const beforeCount = this.operatorLearner.fireableCount();
+        this.operatorLearner.learn(uttered, trace.content, score);
+        this.consolidatedPatternTraceIds.add(trace.id);
+        if (this.operatorLearner.fireableCount() > beforeCount) {
+          patternsPromoted += 1;
+        }
+      }
+
+      if (newEdges.length > 0 || differentiatedPairs.length > 0 || patternsPromoted > 0) {
+        this.maybePersist();
+      }
+
+      return {
+        relationsAdded: newEdges.length,
+        consolidatedEdges: newEdges,
+        pairsDifferentiated: differentiatedPairs.length,
+        differentiatedPairs,
+        patternsPromoted,
+        totalConsolidatedEdges: this.consolidatedRelations.length,
+        deterministicDigest: consolidationDigest(newEdges, differentiatedPairs, patternsPromoted)
+      };
+    }
+
+    /** Consolidated relations produced by Phase 15 replay (read view). */
+    consolidatedRelationList(): readonly Relation[] {
+      return this.consolidatedRelations;
     }
   };
 }

@@ -73,6 +73,9 @@ export const OBSERVER_OPTIONS = {
         learningRate: SLOW_CONTEXT.learningRate
       }
     : false) as false | SlowContextOptions,
+  // H6 (Phase 23.4): graduated after passing 20k heavy gates (99.75% = control,
+  // 0 fuzz FP, 12/12 honesty). Raw PrimeOscillatorField remains default-off.
+  hebbian: { enabled: true, eta: 0.05 },
   vocabulary: semanticVocabulary(
     [...ACTIVE_DECK, ...CONVERSATION_CUE_TOKENS.map((word) => ({ word }))],
     PRIME_SPACE

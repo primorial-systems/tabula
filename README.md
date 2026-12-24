@@ -37,7 +37,9 @@ packages/tabula-core     @primorial/tabula-core — the associative & holographi
 packages/tabula-mcp      @primorial/tabula-mcp — JSON-RPC 2.0 Model Context Protocol (MCP)
                          epistemic memory, symbolic math derivation & provenance-audit server
                          (tabula_ask, tabula_teach_fact, tabula_audit_claim, tabula_derive_math,
-                         tabula_propose_conjecture, tabula_explain_provenance).
+                         tabula_propose_conjecture, tabula_explain_provenance) + Python MCP
+                         client bridge (packages/tabula-mcp/python/tabula_client.py) & optional
+                         `@primorial/tabula-enterprise` plugin auto-discovery.
 
 apps/web                 @primorial/tabula-web — the continual learning server & thin UI:
                          TeacherAgent (teach → ask → grade → reinforce loop with FSRS),

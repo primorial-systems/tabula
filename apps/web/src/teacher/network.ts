@@ -31,6 +31,11 @@ import { TeacherAgent, type EdgeRef } from './TeacherAgent';
 import { tokenizeText, isContentWord } from './context';
 import { readCde, type CdeReading } from './cde';
 import type { TokenCostModel } from './mdl';
+import {
+  TrustKernel,
+  councilJudgeId,
+  councilTrustCriteria
+} from './trust';
 
 export interface CouncilMember {
   name: string;
@@ -291,6 +296,8 @@ export class ObserverNetwork {
   /** Per-member learned trust — wins in the agreeing cluster raise it;
    *  contributing to a failed/abstained outcome lowers it. */
   private readonly trust: NetworkTrust = {};
+  /** Phase 20.7: unified Wilson-LB TrustKernel backing council member trust. */
+  private readonly trustKernel = new TrustKernel();
   /** Shared learning goals formed from the council's own abstention. */
   private readonly goals: Map<string, NetworkGoal> = new Map();
   /** The council's goal-type preference, learned by outcome (Phase 6d). */
@@ -334,6 +341,16 @@ export class ObserverNetwork {
   /** The learned trust per member (read-only snapshot). */
   networkTrust(): NetworkTrust {
     return { ...this.trust };
+  }
+
+  /** Phase 20.7: expose the unified TrustKernel backing council member trust. */
+  networkTrustKernel(): TrustKernel {
+    return this.trustKernel;
+  }
+
+  /** Phase 20.7: Wilson lower-bound trust for a council specialist. */
+  councilMemberTrustLB(name: string, mode = 'grounded'): number {
+    return this.trustKernel.trustLB(councilJudgeId(name), councilTrustCriteria(mode), 0.5);
   }
 
   /** The shared learning goals (read-only snapshot, sorted by misses). */
@@ -420,8 +437,10 @@ export class ObserverNetwork {
     goal.active = anyAnswers; // filled when any member now answers
   }
 
-  private creditTrust(names: readonly string[], win: boolean): void {
+  private creditTrust(names: readonly string[], win: boolean, mode = 'grounded'): void {
+    const crit = councilTrustCriteria(mode);
     for (const name of names) {
+      this.trustKernel.record(councilJudgeId(name), crit, win, 1);
       const current = this.trust[name] ?? 0.5;
       const next = current + (win ? this.trustGain : -this.trustPenalty);
       this.trust[name] = Math.max(0.05, Math.min(1, next));
@@ -823,12 +842,24 @@ export class ObserverNetwork {
     }));
     return port.isolateAnomalousPeers(inputs);
   }
+
+  /** Auto-discover and attach optional `@primorial/tabula-enterprise` council isolation port. */
+  async attachOptionalEnterpriseExtensions(options: {
+    packageName?: string;
+    fallbackModulePath?: string;
+  } = {}): Promise<TabulaExtensionSuite> {
+    const suite = await loadOptionalExtensionSuite(options);
+    this.setCouncilIsolationPort(suite.councilIsolation);
+    return suite;
+  }
 }
 
 import {
   createDefaultOpenCoreExtensions,
+  loadOptionalExtensionSuite,
   type CouncilIsolationPort,
   type CouncilIsolationVerdict,
-  type CouncilPeerVerdictInput
+  type CouncilPeerVerdictInput,
+  type TabulaExtensionSuite
 } from '@primorial/tabula-core';
 const COUNCIL_ISOLATION_REGISTRY = new WeakMap<ObserverNetwork, CouncilIsolationPort>();

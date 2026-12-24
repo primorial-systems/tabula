@@ -60,6 +60,12 @@ import {
   type GradeCriteria,
   type ReliabilitySnapshot
 } from './reliability';
+import {
+  JUDGE_CORROBORATION_EDGE,
+  JUDGE_CORROBORATION_RULE,
+  edgeTrustCriteria,
+  ruleTrustCriteria
+} from './trust';
 import { mulberry32 } from '@primorial/tabula-core';
 import { OperatorLearner } from './operators/learning';
 import { TokenCostModel } from './mdl';
@@ -691,9 +697,21 @@ export class TeacherAgent extends TeacherAgentComposed {
       if (rule === undefined) continue;
       if (verdict === 'correct') {
         this.ruleStore.addSourceClass(ruleId, 'world-feedback');
+        this.reliabilityModel.trustKernel().record(
+          JUDGE_CORROBORATION_RULE,
+          ruleTrustCriteria(ruleId, rule.origin),
+          true,
+          1
+        );
       } else if (rule.origin !== 'authored') {
         this.ruleStore.adjustStrength(ruleId, -RULE_GRADE_DELTA);
         this.ruleStore.recordDenial({ ruleId, evidence: 'graded-wrong', at: Date.now() });
+        this.reliabilityModel.trustKernel().record(
+          JUDGE_CORROBORATION_RULE,
+          ruleTrustCriteria(ruleId, rule.origin),
+          false,
+          1
+        );
       }
     }
     return true;
@@ -2698,6 +2716,24 @@ export class TeacherAgent extends TeacherAgentComposed {
     return report;
   }
 
+  /** Phase 20.7: unified Wilson-LB trust summary for edge and rule corroboration. */
+  corroborationTrustReport(predicate = 'is-a', ruleId = ''): {
+    edgeTrustLB: number;
+    edgeReliability: number;
+    ruleTrustLB: number;
+    ruleReliability: number;
+  } {
+    const kernel = this.reliabilityModel.trustKernel();
+    const edgeCrit = edgeTrustCriteria(predicate, 'conversation');
+    const ruleCrit = ruleTrustCriteria(ruleId, 'induced');
+    return {
+      edgeTrustLB: kernel.trustLB(JUDGE_CORROBORATION_EDGE, edgeCrit, 0),
+      edgeReliability: kernel.reliability(JUDGE_CORROBORATION_EDGE, edgeCrit, 0),
+      ruleTrustLB: kernel.trustLB(JUDGE_CORROBORATION_RULE, ruleCrit, 0),
+      ruleReliability: kernel.reliability(JUDGE_CORROBORATION_RULE, ruleCrit, 0)
+    };
+  }
+
   /** Attach an optional extension suite (`TabulaExtensionSuite`) at runtime without modifying core line anchors. */
   setExtensionSuite(suite: import('@primorial/tabula-core').TabulaExtensionSuite): void {
     TEACHER_EXTENSION_REGISTRY.set(this, suite);
@@ -2713,8 +2749,18 @@ export class TeacherAgent extends TeacherAgentComposed {
     }
     return suite;
   }
+
+  /** Auto-discover and attach optional `@primorial/tabula-enterprise` extensions if installed. */
+  async attachOptionalEnterpriseExtensions(options: {
+    packageName?: string;
+    fallbackModulePath?: string;
+  } = {}): Promise<import('@primorial/tabula-core').TabulaExtensionSuite> {
+    const suite = await loadOptionalExtensionSuite(options);
+    this.setExtensionSuite(suite);
+    return suite;
+  }
 }
 
-import { createDefaultOpenCoreExtensions, type TabulaExtensionSuite } from '@primorial/tabula-core';
+import { createDefaultOpenCoreExtensions, loadOptionalExtensionSuite, type TabulaExtensionSuite } from '@primorial/tabula-core';
 const TEACHER_EXTENSION_REGISTRY = new WeakMap<TeacherAgent, TabulaExtensionSuite>();
 const DEFAULT_TEACHER_EXTENSION_SUITE = (): TabulaExtensionSuite => createDefaultOpenCoreExtensions();

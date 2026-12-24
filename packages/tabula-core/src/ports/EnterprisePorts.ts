@@ -271,3 +271,99 @@ export function createDefaultOpenCoreExtensions(): TabulaExtensionSuite {
     knowledgeEditor: new UniformGradientKnowledgeEditor()
   };
 }
+
+export function isTabulaExtensionSuite(candidate: unknown): candidate is TabulaExtensionSuite {
+  if (typeof candidate !== 'object' || candidate === null) return false;
+  const obj = candidate as Record<string, unknown>;
+  return (
+    typeof obj.suiteName === 'string' &&
+    typeof obj.disambiguator === 'object' &&
+    obj.disambiguator !== null &&
+    typeof obj.sequenceHolonomy === 'object' &&
+    obj.sequenceHolonomy !== null &&
+    typeof obj.councilIsolation === 'object' &&
+    obj.councilIsolation !== null &&
+    typeof obj.resourceAllocator === 'object' &&
+    obj.resourceAllocator !== null &&
+    typeof obj.knowledgeEditor === 'object' &&
+    obj.knowledgeEditor !== null
+  );
+}
+
+/**
+ * Dynamically discover and load an optional `@primorial/tabula-enterprise`
+ * plugin package at runtime (Node/browser-safe; falls back cleanly to
+ * `createDefaultOpenCoreExtensions()` when not installed).
+ */
+export async function loadOptionalExtensionSuite(options: {
+  packageName?: string;
+  fallbackModulePath?: string;
+} = {}): Promise<TabulaExtensionSuite> {
+  const pkgName = options.packageName ?? '@primorial/tabula-enterprise';
+  // Preserve native ESM `import()` even when compiled to CommonJS (`tsc`), so ESM plugins
+  // and `file://` URLs load identically across CJS (`tabula-mcp`) and ESM (`tabula-web`).
+  const dynamicImport = new Function('specifier', 'return import(specifier);') as (
+    specifier: string
+  ) => Promise<Record<string, unknown>>;
+
+  const tryLoadModule = async (specifier: string): Promise<TabulaExtensionSuite | null> => {
+    try {
+      const mod = await dynamicImport(specifier);
+      const factory =
+        typeof mod.createEnterpriseExtensionSuite === 'function'
+          ? mod.createEnterpriseExtensionSuite
+          : typeof mod.default === 'function'
+            ? mod.default
+            : null;
+      if (factory !== null) {
+        const suite = (factory as () => unknown)();
+        if (isTabulaExtensionSuite(suite)) return suite;
+      }
+      if (isTabulaExtensionSuite(mod.enterpriseSuite)) return mod.enterpriseSuite;
+    } catch {
+      // Plugin not installed or inaccessible in this runtime — fall through.
+    }
+    return null;
+  };
+
+  const direct = await tryLoadModule(pkgName);
+  if (direct !== null) return direct;
+
+  // In Node environments, also check TABULA_ENTERPRISE_PATH / fallbackModulePath / sibling checkout
+  const isNode = typeof process !== 'undefined' && Boolean(process.versions?.node);
+  if (isNode) {
+    try {
+      const fsModId = 'node:fs';
+      const pathModId = 'node:path';
+      const urlModId = 'node:url';
+      const fs = (await import(fsModId)) as typeof import('node:fs');
+      const path = (await import(pathModId)) as typeof import('node:path');
+      const { pathToFileURL } = (await import(urlModId)) as typeof import('node:url');
+
+      const candidates: string[] = [];
+      if (typeof process.env.TABULA_ENTERPRISE_PATH === 'string' && process.env.TABULA_ENTERPRISE_PATH.trim()) {
+        candidates.push(process.env.TABULA_ENTERPRISE_PATH.trim());
+      }
+      if (typeof options.fallbackModulePath === 'string' && options.fallbackModulePath.trim()) {
+        candidates.push(options.fallbackModulePath.trim());
+      }
+      const cwd = process.cwd();
+      candidates.push(
+        path.resolve(cwd, '../tabula-enterprise/dist/index.js'),
+        path.resolve(cwd, '../../tabula-enterprise/dist/index.js'),
+        path.resolve(cwd, '../../../tabula-enterprise/dist/index.js')
+      );
+
+      for (const candidate of candidates) {
+        if (fs.existsSync(candidate)) {
+          const loaded = await tryLoadModule(pathToFileURL(candidate).href);
+          if (loaded !== null) return loaded;
+        }
+      }
+    } catch {
+      // Ignore path probing errors and fall back to Open-Core defaults.
+    }
+  }
+
+  return createDefaultOpenCoreExtensions();
+}

@@ -54,6 +54,42 @@ export const JUDGE_COMPOSITE = 'composite';
 /** D.8 (§5.2 row 9): the world-outcome channel as a junior judge — its
  *  weight is its MEASURED agreement with ground truth, not an assignment. */
 export const JUDGE_WORLD = 'world';
+/** Phase 20.7: edge corroboration, rule corroboration, and council member
+ *  trust unified onto the exact same Wilson-LB TrustKernel. */
+export const JUDGE_CORROBORATION_EDGE = 'corroboration:edge';
+export const JUDGE_CORROBORATION_RULE = 'corroboration:rule';
+export const JUDGE_COUNCIL_PREFIX = 'council:';
+
+export function councilJudgeId(memberName: string): string {
+  return `${JUDGE_COUNCIL_PREFIX}${memberName}`;
+}
+
+export function edgeTrustCriteria(predicate: string, sourceOrOrigin = 'unknown'): TrustCriteria {
+  return {
+    answerType: 'edge',
+    difficultyBand: predicate || 'unknown',
+    template: sourceOrOrigin || 'unknown',
+    provider: 'corroboration'
+  };
+}
+
+export function ruleTrustCriteria(ruleId: string, origin = 'unknown'): TrustCriteria {
+  return {
+    answerType: 'rule',
+    difficultyBand: origin || 'unknown',
+    template: ruleId || 'unknown',
+    provider: 'corroboration'
+  };
+}
+
+export function councilTrustCriteria(mode = 'grounded'): TrustCriteria {
+  return {
+    answerType: 'council',
+    difficultyBand: mode || 'grounded',
+    template: 'resonance',
+    provider: 'council'
+  };
+}
 
 // ────────────────────────────────────────────────────────────────────────────
 // D.8 (§5.2 row 9) — the world-outcome weight, measured by the kernel itself

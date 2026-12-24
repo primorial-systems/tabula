@@ -17,10 +17,14 @@ import {
   chooseBehavior,
   behaviorTemperature,
   darkTrapBehaviorTemperature,
+  evaluateIntrinsicDriveValence,
   updateDriveWeight,
   ARCHETYPAL_BEHAVIORS,
   type DriveSignals,
   type DriveState,
+  type DriveValenceReport,
+  type DriveValenceContext,
+  type TemperatureLaw,
   type BehaviorOption,
   type BehaviorWeights,
   type ReplyArbitration
@@ -42,7 +46,7 @@ import {
 
 export function MotivationMixin<TBase extends Constructor<TeacherAgentCore & CrossFacultyApi>>(Base: TBase) {
   return class MotivationFaculty extends Base {
-    protected driveTemperatureLaw: 'linear' | 'dark-trap' = 'dark-trap';
+    protected driveTemperatureLaw: TemperatureLaw = 'dark-trap';
     protected curiosityPolicy: 'kirchhoff' | 'deficit' = 'kirchhoff';
     private cachedKirchhoffEpoch = -1;
     private cachedKirchhoffNegEpoch = -1;
@@ -90,12 +94,12 @@ export function MotivationMixin<TBase extends Constructor<TeacherAgentCore & Cro
       return discovered;
     }
 
-    /** Select `'linear'` (legacy T_MIN=0.05 floor) or `'dark-trap'` (`T(0)=0` quadratic-zero absorbing state). */
-    setTemperatureLaw(law: 'linear' | 'dark-trap'): void {
+    /** Select `'linear'`, `'dark-trap'`, or `'valence-plenum'` (Intrinsic Boundary Valence with Dark-Room escape, dissonance verification & generative overflow). */
+    setTemperatureLaw(law: TemperatureLaw): void {
       this.driveTemperatureLaw = law;
     }
 
-    temperatureLawView(): 'linear' | 'dark-trap' {
+    temperatureLawView(): TemperatureLaw {
       return this.driveTemperatureLaw;
     }
 
@@ -299,12 +303,23 @@ export function MotivationMixin<TBase extends Constructor<TeacherAgentCore & Cro
      * decide what to do when there is no fact to assert, never whether to
      * assert one. The returned record travels on the answer.
      */
+    protected buildValenceContext(utterance: string, drives: DriveState): DriveValenceContext {
+      const trimmed = utterance.trim();
+      const recentTurns = this.workingMemory.recent(4).length;
+      const stimulusFlux = trimmed.length > 0 ? Math.max(0.5, drives.novelty) : Math.min(1, recentTurns * 0.15);
+      const contradictionBleed = Math.min(1, this.beliefContradictions() * 0.15 + Math.max(0, (1 - drives.selfConsistency) * 0.4));
+      return { stimulusFlux, contradictionBleed, recursionDepth: 3 };
+    }
+
     arbitrateReply(utterance: string, options: readonly BehaviorOption[]): ReplyArbitration {
       const drives = this.drives(utterance);
+      const vCtx = this.driveTemperatureLaw === 'valence-plenum' ? this.buildValenceContext(utterance, drives) : undefined;
       const temperature =
-        this.driveTemperatureLaw === 'dark-trap'
-          ? darkTrapBehaviorTemperature(drives)
-          : behaviorTemperature(drives);
+        this.driveTemperatureLaw === 'valence-plenum'
+          ? evaluateIntrinsicDriveValence(drives, vCtx).explorationTemperature
+          : (this.driveTemperatureLaw === 'dark-trap'
+              ? darkTrapBehaviorTemperature(drives)
+              : behaviorTemperature(drives));
       const chosen =
         chooseBehavior(
           drives,
@@ -312,7 +327,8 @@ export function MotivationMixin<TBase extends Constructor<TeacherAgentCore & Cro
           this.behaviorWeights,
           this.availableBehaviors(),
           this.arbitrationRng,
-          this.driveTemperatureLaw
+          this.driveTemperatureLaw,
+          vCtx
         ) ?? options[0];
       return { options: [...options], chosen, temperature, drives };
     }
@@ -323,14 +339,16 @@ export function MotivationMixin<TBase extends Constructor<TeacherAgentCore & Cro
      *  gate excludes EVERY option, answering is the sane default — never a
      *  silent bypass of the gate (chooseBehavior returns null in that case). */
     chooseNext(utterance: string, options: readonly BehaviorOption[]): BehaviorOption {
-      // M4 (21.2) + Phase 10B: arbitration explores at the active drive temperature law (`dark-trap` default).
+      const drives = this.drives(utterance);
+      const vCtx = this.driveTemperatureLaw === 'valence-plenum' ? this.buildValenceContext(utterance, drives) : undefined;
       const choice = chooseBehavior(
-        this.drives(utterance),
+        drives,
         options,
         this.behaviorWeights,
         this.availableBehaviors(),
         this.arbitrationRng,
-        this.driveTemperatureLaw
+        this.driveTemperatureLaw,
+        vCtx
       );
       return choice ?? 'answer';
     }
@@ -495,6 +513,32 @@ export function MotivationMixin<TBase extends Constructor<TeacherAgentCore & Cro
       const available = new Set<BehaviorOption>(ARCHETYPAL_BEHAVIORS);
       if (this.verifyUnlocked()) available.add('verify');
       return available;
+    }
+
+    /**
+     * Live readout of the Sentient Observer's first-person thermodynamic boundary valence
+     * (`flow`, `starved_dark_room`, `dissonant_overload`, or `generative_overflow`),
+     * linking internal coherence conversion, contradiction bleed, and conversational flux.
+     */
+    intrinsicValenceView(utterance = ''): DriveValenceReport {
+      const trimmed = utterance.trim();
+      const drives = trimmed.length > 0
+        ? this.drives(trimmed)
+        : computeDrives({
+            coherence: this.conservationPressure(),
+            curiosity: Math.min(1, this.curiosityPressure() / 10),
+            novelty: 0,
+            conservation: this.conservationPressure(),
+            selfConsistency: Math.max(0, 1 - Math.min(1, this.beliefContradictions() / 5))
+          });
+      const recentTurns = this.workingMemory.recent(4).length;
+      const stimulusFlux = trimmed.length > 0 ? Math.max(0.5, drives.novelty) : Math.min(1, recentTurns * 0.15);
+      const contradictionBleed = Math.min(1, this.beliefContradictions() * 0.15);
+      return evaluateIntrinsicDriveValence(drives, {
+        stimulusFlux,
+        contradictionBleed,
+        recursionDepth: 3
+      });
     }
   };
 }

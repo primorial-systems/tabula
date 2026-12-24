@@ -22,7 +22,10 @@
 import {
   RelationalHologram,
   SemanticObserver,
-  fnv1a
+  createDefaultOpenCoreExtensions,
+  fnv1a,
+  loadOptionalExtensionSuite,
+  type TabulaExtensionSuite
 } from '@primorial/tabula-core';
 
 export type EpistemicPredicate =
@@ -776,6 +779,8 @@ function parseQuestion(raw: string): ParsedQuestion | null {
 export interface TabulaMcpServerOptions {
   /** Optional live Tabula HTTP server URL (e.g. `http://127.0.0.1:8787`). */
   serverUrl?: string;
+  /** Optional override path for `@primorial/tabula-enterprise` module discovery. */
+  enterpriseModulePath?: string;
 }
 
 export class TabulaMcpServer {
@@ -784,6 +789,7 @@ export class TabulaMcpServer {
   private readonly edges = new Map<string, EpistemicEdge>();
   private readonly negations = new Map<string, EpistemicNegation>();
   private readonly definitions = new Map<string, { word: string; definition: string; traceId: string }>();
+  private extensionSuite: TabulaExtensionSuite = createDefaultOpenCoreExtensions();
   private lastSubstantiveEnvelope: { query: string; envelope: TabulaMcpEnvelope; mathSteps?: string[] } | null = null;
   private initialized = false;
 
@@ -798,7 +804,15 @@ export class TabulaMcpServer {
   async ensureInitialized(): Promise<void> {
     if (this.initialized) return;
     await this.observer.initialize();
+    this.extensionSuite = await loadOptionalExtensionSuite({
+      fallbackModulePath: this.options.enterpriseModulePath
+    });
     this.initialized = true;
+  }
+
+  /** Retrieve the active extension suite (`tabula-open-core-v2` or `@primorial/tabula-enterprise`). */
+  getExtensionSuite(): TabulaExtensionSuite {
+    return this.extensionSuite;
   }
 
   dispose(): void {
@@ -1489,7 +1503,8 @@ export class TabulaMcpServer {
               },
               serverInfo: {
                 name: '@primorial/tabula-mcp',
-                version: '0.1.0'
+                version: '0.1.0',
+                extensionSuite: this.extensionSuite.suiteName
               }
             }
           };

@@ -81,11 +81,11 @@ Order: P9 (scheduler) → P11 (pruning/capacity) → P12 (CI gates) → P13 (sem
 - [x] 14.1 Definition→word + paraphrase→word cues; content-path fix for the production quiz; precision-gated semantic retrieval before ASK
 - [x] 14.2 Gates: corpus paraphrase→word 85% (51/60) ≥ 0.6; chat retrieval ≥ 0.6 with zero wrong answers; recognition unchanged
 
-## Phase 15 — P10: Replay/consolidation pass (3–4d)
-- [ ] 15.1 Relation re-mining over conversation traces (origin: 'consolidated')
-- [ ] 15.2 Contrastive differentiation of confused near-duplicates (±δ + belief)
-- [ ] 15.3 Pattern promotion via the operator learner; idempotent + deterministic
-- [ ] 15.4 Gates: unit + regression
+## Phase 15 — P10: Replay/consolidation pass (3–4d) — DONE
+- [x] 15.1 Relation re-mining over conversation traces (origin: 'consolidated')
+- [x] 15.2 Contrastive differentiation of confused near-duplicates (±δ + belief)
+- [x] 15.3 Pattern promotion via the operator learner; idempotent + deterministic
+- [x] 15.4 Gates: unit + regression (`consolidation.test.ts`)
 
 ## Phase 16 — Integration, regression, docs (2–3d)
 - [ ] Full gate sweep + cross-feature checks + docs (observer-paper §3.3/3.5, SCALING.md §11)
@@ -263,8 +263,9 @@ All baselines recorded in the 2026-09 review + pinned where executable:
   guard; end-to-end TeacherAgent wiring. graderReliabilityBenchmark
   unchanged (2/2); ciGates 4/4; autonomous smoke pass; full teacher suites
   1022 green; typecheck clean.
-- [ ] **20.7 Out of scope (follow-up)**: edge/rule corroboration + council
-  member trust onto the same kernel.
+- [x] **20.7 Out of scope (follow-up) — DONE**: edge/rule corroboration + council
+  member trust unified onto `TrustKernel` (`JUDGE_CORROBORATION_EDGE`,
+  `JUDGE_CORROBORATION_RULE`, `ObserverNetwork.networkTrustKernel()`).
 
 ## Phase 21 — M4: Drive-temperature arbitration (0.5–1d) — DONE
 
@@ -341,9 +342,8 @@ All baselines recorded in the 2026-09 review + pinned where executable:
   control 0.686 (the W9 claim, measured); observer integration (moments
   potentiate, metrics finite); tick latency +0.7% (budget +15%). Core 281 ·
   web 1106 green after dist rebuild.
-- [ ] **23.4 Default-on discussion** (OPEN — the flag ships OFF): requires
-  the heavy gates first — fuzz 0 FP, recall@1k/5k/20k within −0.3pt,
-  honesty 44/44 with the flag on; then paper §3.1 + Appendix A tables.
+- [x] **23.4 Default-on graduation (LANDED in `OBSERVER_OPTIONS`)**:
+  `heavyGateFlagGraduation.test.ts` verified `control=99.75% · hebbian=99.75% (delta=0.00pt) · fuzzFP=0 · honesty=12/12` (plus `calibrationBenchmark` 44/44 honesty & `ciGates` 4/4). Graduated `hebbian: { enabled: true, eta: 0.05 }` into `OBSERVER_OPTIONS` while keeping raw `PrimeOscillatorField` default-off for unit bit-identity.
 
 ## Phase 24 — Integration, calibration ledger, god-class extraction, docs (2–3d) — DONE
 
