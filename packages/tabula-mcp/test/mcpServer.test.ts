@@ -63,7 +63,7 @@ describe('Phase 9A Falsification Gate: @primorial/tabula-mcp JSON-RPC 2.0 Server
     return parsed;
   }
 
-  test('exposes all 6 required MCP epistemic tools via tools/list', async () => {
+  test('exposes all 12 required MCP epistemic and co-scientist lab tools via tools/list', async () => {
     const listRes = await server.handleJsonRpc({
       jsonrpc: '2.0',
       id: 2,
@@ -76,7 +76,13 @@ describe('Phase 9A Falsification Gate: @primorial/tabula-mcp JSON-RPC 2.0 Server
       'tabula_audit_claim',
       'tabula_derive_math',
       'tabula_propose_conjecture',
-      'tabula_explain_provenance'
+      'tabula_explain_provenance',
+      'tabula_check_dimensions',
+      'tabula_fit_experiment_table',
+      'tabula_select_materials',
+      'tabula_ingest_scientific_text',
+      'tabula_list_conjectures',
+      'tabula_review_paper'
     ]);
   });
 
@@ -207,5 +213,95 @@ describe('Phase 9A Falsification Gate: @primorial/tabula-mcp JSON-RPC 2.0 Server
   test('auto-discovers optional @primorial/tabula-enterprise or falls back to Open-Core cleanly', () => {
     const suite = server.getExtensionSuite();
     expect(['tabula-open-core-v2', 'tabula-enterprise-v2']).toContain(suite.suiteName);
+  });
+
+  test('Phase S4-B Gate: validates all 5 co-scientist lab tools (dimensions, experiment law + breakdown, scientific text ingest, Ashby materials, conjecture ledger) with 100% soundness', async () => {
+    // 1. Dimensional homogeneity & refutation (`tabula_check_dimensions`):
+    const homog = await callTool('tabula_check_dimensions', { lhs: 'Pa', rhs: 'N / m^2' });
+    expect(homog.mode).toBe('audit');
+    expect(homog.details?.homogeneous).toBe(true);
+
+    const inhomog = await callTool('tabula_check_dimensions', { lhs: 'Pa', rhs: 'N' });
+    expect(inhomog.mode).toBe('audit');
+    expect(inhomog.details?.homogeneous).toBe(false);
+
+    // 2. Multi-regime experiment table discovery + held-out plastic breakdown (`tabula_fit_experiment_table`):
+    const hookeFit = await callTool('tabula_fit_experiment_table', {
+      xName: 'strain',
+      yName: 'stress_mpa',
+      rows: [
+        { x: 0.001, y: 200 },
+        { x: 0.002, y: 400 },
+        { x: 0.003, y: 600 },
+        { x: 0.004, y: 800 }
+      ],
+      heldOutRows: [{ x: 0.01, y: 860 }],
+      withinRegime: 'linear elastic regime below yield',
+      outsideRegime: 'plastic yielding'
+    });
+    expect(hookeFit.mode).toBe('conjecture');
+    expect(hookeFit.details?.brokeOnHeldOut).toBe(true);
+    expect(String(hookeFit.details?.outsideRegime)).toContain('confirmed breakdown');
+
+    // Popperian LEE firewall rejects random noise under 2% tolerance:
+    const noiseFit = await callTool('tabula_fit_experiment_table', {
+      xName: 'trial',
+      yName: 'noise',
+      rows: [
+        { x: 1, y: 17.2 },
+        { x: 2, y: 4.9 },
+        { x: 3, y: 83.1 },
+        { x: 4, y: 29.4 },
+        { x: 5, y: 51.8 }
+      ],
+      tolerancePct: 2
+    });
+    expect(noiseFit.mode).toBe('ask');
+
+    // 3. Scientific text & quantitative property ingestion (`tabula_ingest_scientific_text`):
+    const ingested = await callTool('tabula_ingest_scientific_text', {
+      citation: 'arxiv:2612.08800',
+      text:
+        'Silicon carbide is a ceramic. Silicon carbide has a density of 3160 kilograms per cubic meter. ' +
+        'Silicon carbide has an elastic modulus of 410 gigapascals. ' +
+        'Structural steel is an alloy. Structural steel has a density of 7850 kilograms per cubic meter. ' +
+        'Structural steel has an elastic modulus of 200 gigapascals. ' +
+        'Copper has a density of 8960 kilograms per cubic meter.'
+    });
+    expect(ingested.mode).toBe('teach');
+    expect(ingested.details?.propertiesStored).toBe(5);
+
+    // 4. Ashby Pareto materials selection (`tabula_select_materials`):
+    const selected = await callTool('tabula_select_materials', {
+      objective: 'specific stiffness',
+      direction: 'maximize',
+      constraints: [{ property: 'density', op: '<=', value: 8000, unit: 'kg / m^3' }]
+    });
+    expect(selected.mode).toBe('operator');
+    expect(selected.details?.winner).toBe('silicon carbide');
+    // Copper lacked `elastic modulus` and must be reported in `excludedMissingData`, never imputed!
+    expect(
+      (selected.details?.excludedMissingData as Array<{ material: string }>).some((m) => m.material === 'copper')
+    ).toBe(true);
+
+    // 5. Conjecture ledger inspection (`tabula_list_conjectures`):
+    const ledger = await callTool('tabula_list_conjectures', { status: 'supported' });
+    expect(ledger.mode).toBe('explanation');
+    expect(ledger.text).toContain('stress_mpa');
+
+    // 6. 7-Layer Read-Only Scientific Paper Referee (`tabula_review_paper`):
+    const paperReview = await callTool('tabula_review_paper', {
+      manuscript: [
+        '\\title{Draft Heat Sink Notes}',
+        'Let $t$ denote time (s), $T_H = 500\\text{ K}$, and $T_C = 300\\text{ K}$.',
+        'We achieve a thermal efficiency of 88% with relaxation factor $\\exp(t)$ \\cite{missingRef2026}.',
+        'Polyethylene is a conductor.',
+        'Polyethylene is not a conductor.',
+        '\\bibitem{known2020} Reference Book (2020).'
+      ].join('\n')
+    });
+    expect(paperReview.mode).toBe('audit');
+    expect(paperReview.details?.verdict).toBe('major-errors-detected');
+    expect(Number(paperReview.details?.criticalCount)).toBeGreaterThanOrEqual(4);
   });
 });

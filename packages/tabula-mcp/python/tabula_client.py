@@ -11,6 +11,12 @@ and tooling directly to Tabula's fail-closed soundness-audited MCP server:
   - `tabula_derive_math`
   - `tabula_propose_conjecture`
   - `tabula_explain_provenance`
+  - `tabula_check_dimensions`
+  - `tabula_fit_experiment_table`
+  - `tabula_select_materials`
+  - `tabula_ingest_scientific_text`
+  - `tabula_list_conjectures`
+  - `tabula_review_paper`
 """
 
 from __future__ import annotations
@@ -201,6 +207,65 @@ class TabulaMcpClient:
         if query is not None:
             args["query"] = query
         return self.call_tool("tabula_explain_provenance", args)
+
+    # ── High-Level Co-Scientist & Materials Research Helpers (Phase S4-B) ────
+
+    def check_dimensions(self, lhs: str, rhs: str) -> Dict[str, Any]:
+        return self.call_tool("tabula_check_dimensions", {"lhs": lhs, "rhs": rhs})
+
+    def fit_experiment_table(
+        self,
+        x_name: str,
+        y_name: str,
+        rows: Sequence[Dict[str, float]],
+        held_out_rows: Optional[Sequence[Dict[str, float]]] = None,
+        within_regime: Optional[str] = None,
+        outside_regime: Optional[str] = None,
+        tolerance_pct: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        args: Dict[str, Any] = {
+            "xName": x_name,
+            "yName": y_name,
+            "rows": list(rows),
+        }
+        if held_out_rows is not None:
+            args["heldOutRows"] = list(held_out_rows)
+        if within_regime is not None:
+            args["withinRegime"] = within_regime
+        if outside_regime is not None:
+            args["outsideRegime"] = outside_regime
+        if tolerance_pct is not None:
+            args["tolerancePct"] = tolerance_pct
+        return self.call_tool("tabula_fit_experiment_table", args)
+
+    def select_materials(
+        self,
+        objective: str,
+        direction: str = "maximize",
+        constraints: Optional[Sequence[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        args: Dict[str, Any] = {"objective": objective, "direction": direction}
+        if constraints is not None:
+            args["constraints"] = list(constraints)
+        return self.call_tool("tabula_select_materials", args)
+
+    def ingest_scientific_text(self, text: str, citation: str = "lab-notebook") -> Dict[str, Any]:
+        return self.call_tool("tabula_ingest_scientific_text", {"text": text, "citation": citation})
+
+    def list_conjectures(self, status: Optional[str] = None) -> Dict[str, Any]:
+        args: Dict[str, Any] = {}
+        if status is not None:
+            args["status"] = status
+        return self.call_tool("tabula_list_conjectures", args)
+
+    def review_paper(self, manuscript: str, verify_citations_online: bool = False) -> Dict[str, Any]:
+        return self.call_tool(
+            "tabula_review_paper",
+            {
+                "manuscript": manuscript,
+                "verifyCitationsOnline": bool(verify_citations_online),
+            },
+        )
 
 
 if __name__ == "__main__":
