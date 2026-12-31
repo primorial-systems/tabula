@@ -23,10 +23,26 @@ export interface ChaperoneProvider {
   completeRaw?(prompt: string, options?: { signal?: AbortSignal; responseFormat?: unknown; systemPrompt?: string; temperature?: number; maxTokens?: number }): Promise<string>;
 }
 
+export type StructuredOutputMode = 'json_schema' | 'auto' | 'prompt_only';
+
 export interface ChaperoneSettings {
   endpoint: string;
   apiKey: string;
-  model: string; fastModel?: string;
+  model: string;
+  fastModel?: string;
+  /** Human-readable provider label (e.g. "LM Studio", "Hugging Face Router", "Gemini Free"). */
+  label?: string;
+  /**
+   * Structured output mode:
+   *  - `'json_schema'` (default): send `response_format: { type: 'json_schema', strict: true }` (LM Studio contract)
+   *  - `'auto'`: send `json_schema` first; on HTTP 400/422 downgrade automatically to prompt-guided JSON
+   *  - `'prompt_only'`: omit `response_format` and embed the compact JSON schema directly in `systemPrompt`
+   */
+  structuredOutputs?: StructuredOutputMode;
+  /** Optional per-request timeout in ms (defaults to `LLM_REQUEST_TIMEOUT_MS`). */
+  timeoutMs?: number;
+  /** Skip the 250ms transport retry when fast local-offline detection is desired (e.g. inside a failover chain). */
+  skipTransportRetry?: boolean;
 }
 
 export interface GeneratedEntry {
@@ -307,11 +323,23 @@ async function fetchWithTransportRetry(request: () => Promise<Response>): Promis
  * that endpoint is therefore required here instead of silently falling back
  * to an endpoint that cannot enforce the content contract.
  */
+function extractSchemaObject(responseFormat: unknown): unknown | null {
+  if (typeof responseFormat !== 'object' || responseFormat === null) return null;
+  const rf = responseFormat as { type?: unknown; json_schema?: { schema?: unknown } };
+  if (rf.type === 'json_schema' && rf.json_schema?.schema !== undefined) {
+    return rf.json_schema.schema;
+  }
+  return responseFormat;
+}
+
 export class OpenAICompatProvider implements ChaperoneProvider {
   readonly name: string;
+  private schemaDowngraded = false;
 
   constructor(private readonly settings: ChaperoneSettings) {
-    this.name = settings.model || settings.endpoint;
+    this.name = settings.label
+      ? `${settings.label} (${settings.model || settings.endpoint})`
+      : settings.model || settings.endpoint;
   }
 
   async complete(prompt: string, options?: { signal?: AbortSignal; words?: readonly string[] }): Promise<string> {
@@ -329,39 +357,76 @@ export class OpenAICompatProvider implements ChaperoneProvider {
 
   async completeRaw(prompt: string, options: { signal?: AbortSignal; responseFormat?: unknown; systemPrompt?: string; temperature?: number; maxTokens?: number } = {}): Promise<string> {
     const target = resolveEndpoint(this.settings.endpoint);
+    const timeoutMs =
+      typeof this.settings.timeoutMs === 'number' && this.settings.timeoutMs > 0
+        ? this.settings.timeoutMs
+        : LLM_REQUEST_TIMEOUT_MS;
+    const mode = this.settings.structuredOutputs ?? 'json_schema';
 
-    // A stalled connection must not leave the chat pending forever or block
-    // the autonomous classroom: the caller's abort signal is chained with a
-    // hard timeout so the fetch settles one way or the other.
-    const signal =
-      options.signal !== undefined
-        ? AbortSignal.any([options.signal, AbortSignal.timeout(LLM_REQUEST_TIMEOUT_MS)])
-        : AbortSignal.timeout(LLM_REQUEST_TIMEOUT_MS);
+    const buildRequest = (usePromptOnly: boolean): (() => Promise<Response>) => {
+      const signal =
+        options.signal !== undefined
+          ? AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)])
+          : AbortSignal.timeout(timeoutMs);
+      const baseSystem = options.systemPrompt ?? '';
+      const schemaSpec = usePromptOnly && options.responseFormat !== undefined ? extractSchemaObject(options.responseFormat) : null;
+      const systemContent =
+        schemaSpec !== null
+          ? `${baseSystem}\nOutput strictly valid JSON matching this JSON schema (no markdown fences, no commentary): ${JSON.stringify(schemaSpec)}`
+          : baseSystem;
 
-    const request = (): Promise<Response> =>
-      fetch(target.chatUrl, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          ...(this.settings.apiKey.length > 0 ? { authorization: `Bearer ${this.settings.apiKey}` } : {})
-        },
-        body: JSON.stringify({
-          model: this.settings.model,
-          messages: [
-            { role: 'system', content: options.systemPrompt ?? '' },
-            { role: 'user', content: prompt }
-          ],
-          ...(options.responseFormat !== undefined ? { response_format: options.responseFormat } : {}),
-          temperature: options.temperature ?? 0.4,
-          // A bounded generation prevents an incomplete JSON document from a
-          // constrained decoder from keeping the UI in a running state forever.
-          max_tokens: options.maxTokens ?? 2048,
-          stream: false
-        }),
-        signal
-      });
+      return (): Promise<Response> =>
+        fetch(target.chatUrl, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            ...(this.settings.apiKey.length > 0 ? { authorization: `Bearer ${this.settings.apiKey}` } : {})
+          },
+          body: JSON.stringify({
+            model: this.settings.model,
+            messages: [
+              { role: 'system', content: systemContent },
+              { role: 'user', content: prompt }
+            ],
+            ...(!usePromptOnly && options.responseFormat !== undefined ? { response_format: options.responseFormat } : {}),
+            temperature: options.temperature ?? 0.4,
+            // A bounded generation prevents an incomplete JSON document from a
+            // constrained decoder from keeping the UI in a running state forever.
+            max_tokens: options.maxTokens ?? 2048,
+            stream: false
+          }),
+          signal
+        });
+    };
 
-    const response = await fetchWithTransportRetry(request);
+    const runFetch = async (usePromptOnly: boolean): Promise<Response> => {
+      const req = buildRequest(usePromptOnly);
+      if (this.settings.skipTransportRetry === true) {
+        try {
+          return await req();
+        } catch (error) {
+          if (isTransportFailure(error)) {
+            throw new Error(`LLM request failed: ${describeFetchFailure(error)}`, { cause: error });
+          }
+          throw error;
+        }
+      }
+      return fetchWithTransportRetry(req);
+    };
+
+    const initialPromptOnly = mode === 'prompt_only' || (mode === 'auto' && this.schemaDowngraded);
+    let response = await runFetch(initialPromptOnly);
+
+    if (
+      !response.ok &&
+      !initialPromptOnly &&
+      mode === 'auto' &&
+      options.responseFormat !== undefined &&
+      (response.status === 400 || response.status === 422)
+    ) {
+      this.schemaDowngraded = true;
+      response = await runFetch(true);
+    }
 
     if (!response.ok) {
       const detail = await response.text().catch(() => '');
@@ -465,7 +530,9 @@ const GRADE_SYSTEM_PROMPT =
 export function semanticGrader(provider: ChaperoneProvider): SemanticGrader | null {
   if (typeof provider.completeRaw !== 'function') return null;
   return {
-    name: provider.name,
+    get name() {
+      return provider.name;
+    },
     async grade(utterance, answer, options) {
       const raw = await provider.completeRaw!(
         `Utterance: "${utterance}"\nLearner's answer: "${answer}"\nGrade the answer's semantic quality as JSON:{"score": 0..1, "feedback": "..."}.`,
@@ -566,10 +633,29 @@ export const MAX_CONCURRENCY = 3;
 /** Pacing between a worker's successive batches (per worker, not global). */
 const BATCH_DELAY_MS = 750;
 
-/** Parse the JSON-schema response, tolerating legacy array responses. */
+function parseLooseJsonPayload(text: string): unknown {
+  const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const cleaned = (fence ? fence[1] : text).replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch (err) {
+    const firstBrace = cleaned.indexOf('{');
+    const lastBrace = cleaned.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+    }
+    const firstBracket = cleaned.indexOf('[');
+    const lastBracket = cleaned.lastIndexOf(']');
+    if (firstBracket !== -1 && lastBracket > firstBracket) {
+      return JSON.parse(cleaned.slice(firstBracket, lastBracket + 1));
+    }
+    throw err;
+  }
+}
+
+/** Parse the JSON-schema response, tolerating legacy array and fenced/prose-wrapped responses. */
 export function parseDefinitionsResponse(text: string): Array<{ word: string; definition: string; example: string }> {
-  const cleaned = text.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
-  const parsed: unknown = JSON.parse(cleaned);
+  const parsed: unknown = parseLooseJsonPayload(text);
   if (Array.isArray(parsed)) {
     return parsed as GeneratedEntry[];
   }
@@ -673,8 +759,7 @@ export function relationsResponseFormat(words: readonly string[]) {
 
 /** Parse the relations JSON-schema response into flat (word, predicate, object) rows. */
 export function parseRelationsResponse(text: string): Array<{ word: string; predicate: string; object: string }> {
-  const cleaned = text.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
-  const parsed: unknown = JSON.parse(cleaned);
+  const parsed: unknown = parseLooseJsonPayload(text);
   if (Array.isArray(parsed)) {
     return parsed as Array<{ word: string; predicate: string; object: string }>;
   }

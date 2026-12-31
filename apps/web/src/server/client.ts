@@ -1,6 +1,7 @@
 import type { ObserverSignal, SemanticObserverState } from '@primorial/tabula-core';
 import type { ChatAnswerWithMemory, CreativeReply } from '../teacher/TeacherAgent';
 import type { ChaperoneProgressState } from '../learning/definitionsProgress';
+import type { PaperReviewOptions, PaperReviewReport } from '../learning/paperReviewTypes';
 import type { ServerEvent, ServerState, ServerWordEntry } from './ServerSession';
 
 /**
@@ -213,6 +214,18 @@ export class RemoteClient {
 
   cancelDefinitions(): Promise<void> {
     return this.post('/api/definitions/cancel', {}).then(() => undefined);
+  }
+
+  /** Clear teacher-LLM circuit-breaker cooldowns so newly started local servers are re-probed immediately. */
+  resetChaperoneCooldowns(): Promise<void> {
+    return this.post('/api/chaperone/reset', {}).then(() => undefined);
+  }
+
+  /** Run the server's 7-layer sandboxed scientific paper referee on a manuscript (.tex, .md, or plain text). */
+  reviewPaper(manuscript: string, options: PaperReviewOptions = {}): Promise<PaperReviewReport> {
+    return this.post<{ report: PaperReviewReport }>('/api/review-paper', { manuscript, options }).then(
+      (p) => p.report
+    );
   }
 
   /** The observer's self-report: objectives, drives, curiosity, beliefs,

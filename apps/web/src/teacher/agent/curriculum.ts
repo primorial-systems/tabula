@@ -14,7 +14,8 @@ import { semanticVocabulary } from '../semanticSignature';
 import { clampRange } from '@primorial/tabula-core';
 import { primeSignature, PRIME_SPACE } from '../primeSignature';
 import { FSRS_INITIAL_DIFFICULTY, FSRS_INITIAL_STABILITY } from '../fsrs';
-import { WORD_SHAPE } from '../../curriculum/types';
+import { STEM_TERM_SHAPE, WORD_SHAPE } from '../../curriculum/types';
+import { ENGINEERING_UNIT_SCALES, TAUGHT_MAGNITUDES } from '../science/magnitudes';
 
 /** What growVocabulary did. */
 export interface VocabularyGrowth {
@@ -49,7 +50,11 @@ export function CurriculumMixin<TBase extends Constructor<TeacherAgentCore & Cro
      * `primes` may be supplied (restore) — then the word is re-added with
      * exactly that signature and never re-salted.
      */
-    growVocabulary(words: ReadonlyArray<string | { word: string; primes: readonly number[] }>): VocabularyGrowth {
+    growVocabulary(
+      words: ReadonlyArray<string | { word: string; primes: readonly number[] }>,
+      options?: { allowMultiWord?: boolean }
+    ): VocabularyGrowth {
+      const shape = options?.allowMultiWord === true ? STEM_TERM_SHAPE : WORD_SHAPE;
       const observer = this.session.observer;
       const added: VocabularyGrowth['added'] = [];
       let skipped = 0;
@@ -64,7 +69,7 @@ export function CurriculumMixin<TBase extends Constructor<TeacherAgentCore & Cro
       for (const entry of words) {
         const word = (typeof entry === 'string' ? entry : entry.word).trim().toLowerCase();
         // Two letters at least: a one-letter "word" is a letter, not a word to know.
-        if (word.length < 2 || !WORD_SHAPE.test(word) || this.states.has(word) || observer.vocabularySignature(word) !== undefined) {
+        if (word.length < 2 || !shape.test(word) || this.states.has(word) || observer.vocabularySignature(word) !== undefined) {
           skipped += 1;
           continue;
         }
@@ -118,6 +123,114 @@ export function CurriculumMixin<TBase extends Constructor<TeacherAgentCore & Cro
     /** Whether the observer knows a word exists (deck or grown). */
     knowsWord(word: string): boolean {
       return this.states.has(word.trim().toLowerCase());
+    }
+
+    /** Build an O(1) `(kind, content) -> traceId` index for batch science trace ingestion. */
+    scienceTraceIndex(): Map<string, string> {
+      const index = new Map<string, string>();
+      const bank = this.session.observer.getMemoryBank();
+      for (const existing of bank.all()) {
+        const kind = existing.metadata?.kind;
+        if (typeof kind === 'string' && typeof existing.content === 'string') {
+          index.set(`${kind}\0${existing.content.trim()}`, existing.id);
+        }
+      }
+      return index;
+    }
+
+    /**
+     * Store an idempotent scientific metrology / material-property trace in the
+     * observer's memory bank without external oracles. Deduplicates by exact
+     * `content` + `metadata.kind` so repeated corpus passes never bloat traces.
+     */
+    ingestScienceTrace(
+      content: string,
+      metadata: Record<string, unknown>,
+      options?: { deferPersist?: boolean; dedupeIndex?: Map<string, string> }
+    ): string | null {
+      const trimmed = content.trim();
+      if (trimmed.length === 0) return null;
+      const kind = metadata.kind;
+      const dedupeKey = `${String(kind ?? '')}\0${trimmed}`;
+      if (options?.dedupeIndex !== undefined) {
+        const hit = options.dedupeIndex.get(dedupeKey);
+        if (hit !== undefined) return hit;
+      } else {
+        const bank = this.session.observer.getMemoryBank();
+        for (const existing of bank.all()) {
+          if (existing.metadata?.kind === kind && existing.content === trimmed) {
+            return existing.id;
+          }
+        }
+      }
+      this.session.settleField();
+      this.session.observeText(trimmed);
+      this.session.observer.tick(0.02);
+      const trace = this.session.storeMemory(trimmed, {
+        importance: 0.95,
+        metadata: {
+          ...metadata,
+          taughtAt: Date.now()
+        }
+      });
+      if (trace !== null && trace !== undefined) {
+        trace.consolidated = true;
+        this.session.observer.getMemoryBank().bumpUtility(trace.id, 1.0);
+      }
+      if (trace?.id !== undefined && options?.dedupeIndex !== undefined) {
+        options.dedupeIndex.set(dedupeKey, trace.id);
+      }
+      if (!options?.deferPersist) {
+        this.maybePersist();
+      }
+      return trace?.id ?? null;
+    }
+
+    /**
+     * TASKS #102: Teach the curriculum's unit-equivalence ratios and order-of-
+     * magnitude bounds into the observer's own memory bank so `liveLearnedScales`
+     * and `liveMagnitudeBounds` derive scales and physical envelopes purely from
+     * ingested traces.
+     */
+    teachScienceMetrologyFoundation(): { unitScales: number; magnitudes: number } {
+      let unitScales = 0;
+      let magnitudes = 0;
+      const dedupeIndex = this.scienceTraceIndex();
+      const beforeSize = dedupeIndex.size;
+      for (const scale of ENGINEERING_UNIT_SCALES) {
+        const id = this.ingestScienceTrace(
+          scale.sentence,
+          {
+            kind: 'taught-unit-scale',
+            fromUnit: scale.fromUnit,
+            toUnit: scale.toUnit,
+            factor: scale.factor,
+            source: 'curriculum:metrology'
+          },
+          { deferPersist: true, dedupeIndex }
+        );
+        if (id !== null) unitScales += 1;
+      }
+      for (const row of TAUGHT_MAGNITUDES) {
+        const id = this.ingestScienceTrace(
+          row.sentence,
+          {
+            kind: 'taught-magnitude',
+            what: row.what,
+            unit: row.unit,
+            low: row.low,
+            high: row.high,
+            note: row.note,
+            source: 'curriculum:magnitudes'
+          },
+          { deferPersist: true, dedupeIndex }
+        );
+        if (id !== null) magnitudes += 1;
+      }
+      if (dedupeIndex.size > beforeSize) {
+        this.maybePersist();
+      }
+      return { unitScales, magnitudes };
     }
 
     /**

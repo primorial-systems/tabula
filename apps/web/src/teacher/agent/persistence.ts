@@ -319,9 +319,10 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
       this.rebuildCompositionWeightsFromMemory();
 
       // VOCABULARY GROWTH: re-add the grown words with their exact signatures
-      // BEFORE the word states are matched, so a grown word's state binds.
+      // BEFORE the word states are matched, so a grown word's state binds
+      // (including multi-word STEM terms persisted from science curricula).
       if (learningState !== null && learningState !== undefined && Array.isArray(learningState.grownWords)) {
-        this.growVocabulary(grownWordEntries(learningState.grownWords));
+        this.growVocabulary(grownWordEntries(learningState.grownWords), { allowMultiWord: true });
       }
 
       if (states !== null) {
@@ -728,12 +729,15 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
       }
     }
 
+    private hasUnflushedMutation = false;
+
     /**
-     * Throttled persistence hook: only every `persistEvery`-th action marks the
-     * record dirty, so large batch runs do not spend the run re-serializing their
-     * own history (which would otherwise be O(n²) in words taught).
+     * Throttled persistence hook: only every `persistEvery`-th action schedules
+     * a background timer, while `hasUnflushedMutation` ensures an explicit
+     * `flush()` never drops trailing mutations below the throttle modulus.
      */
     maybePersist(): void {
+      this.hasUnflushedMutation = true;
       this.persistCounter += 1;
       if (this.persistCounter % this.persistEvery === 0) {
         this.schedulePersist();
@@ -747,6 +751,7 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
      */
     protected schedulePersist(): void {
       if (this.persistence === null) return;
+      this.hasUnflushedMutation = true;
       const now = Date.now();
       if (this.dirtySince === null) this.dirtySince = now;
       // A continuous stream of mutations must still reach storage: past the
@@ -765,6 +770,7 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
         this.persistTimer = null;
       }
       this.dirtySince = null;
+      this.hasUnflushedMutation = false;
       void this.persistAll();
     }
 
@@ -775,12 +781,13 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
      */
     async flush(): Promise<void> {
       if (this.persistence === null) return;
-      const pending = this.persistTimer !== null || this.dirtySince !== null;
+      const pending = this.persistTimer !== null || this.dirtySince !== null || this.hasUnflushedMutation;
       if (this.persistTimer !== null) {
         clearTimeout(this.persistTimer);
         this.persistTimer = null;
       }
       this.dirtySince = null;
+      this.hasUnflushedMutation = false;
       if (pending) {
         await this.persistAll();
         return;
@@ -795,6 +802,7 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
      */
     async persistAll(): Promise<void> {
       if (this.persistence === null) return;
+      this.hasUnflushedMutation = false;
       const run = this.persistChain.then(() => this.writeRecord());
       // The chain must survive a failed write, or every later save is skipped.
       this.persistChain = run.catch(() => {});
@@ -840,6 +848,7 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
             kind === 'goal' ||
             kind === 'taught-magnitude' ||
             kind === 'taught-unit-scale' ||
+            kind === 'material-property' ||
             kind === 'seen-quantity' ||
             kind === 'taught-part-count' ||
             kind === 'taught-procedure' ||
@@ -1164,9 +1173,9 @@ export function PersistenceMixin<TBase extends Constructor<TeacherAgentCore & Cr
       }
 
       // VOCABULARY GROWTH: grown words come back with their exact signatures
-      // before the word states are matched.
+      // before the word states are matched (including multi-word STEM terms).
       if (record.learningState !== undefined && Array.isArray(record.learningState.grownWords)) {
-        this.growVocabulary(grownWordEntries(record.learningState.grownWords));
+        this.growVocabulary(grownWordEntries(record.learningState.grownWords), { allowMultiWord: true });
       }
 
       for (const state of record.wordStates) {

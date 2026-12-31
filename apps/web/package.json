@@ -20,6 +20,8 @@
     "refit-gates": "tsx src/cli/refit-gates.ts",
     "grader-check": "tsx src/cli/grader-check.ts",
     "fetch-conceptnet": "tsx src/cli/fetch-conceptnet.ts",
+    "fetch-science": "tsx src/cli/fetch-science.ts",
+    "review-paper": "tsx src/cli/review-paper.ts",
     "fetch-hf": "tsx src/cli/fetch-hf.ts",
     "extract-definitions": "tsx src/cli/extract-definitions.ts",
     "shuffle-corpus": "tsx src/cli/shuffle-corpus.ts",

@@ -97,7 +97,17 @@ export interface CrossFacultyApi {
   // ── curriculum ──────────────────────────────────────────────────────────
   nextReview(): string | null;
   nextNewWord(): string | null;
-  growVocabulary(words: ReadonlyArray<string | { word: string; primes: readonly number[] }>): { added: Array<{ word: string; primes: number[] }>; skipped: number };
+  growVocabulary(
+    words: ReadonlyArray<string | { word: string; primes: readonly number[] }>,
+    options?: { allowMultiWord?: boolean }
+  ): { added: Array<{ word: string; primes: number[] }>; skipped: number };
+  scienceTraceIndex(): Map<string, string>;
+  ingestScienceTrace(
+    content: string,
+    metadata: Record<string, unknown>,
+    options?: { deferPersist?: boolean; dedupeIndex?: Map<string, string> }
+  ): string | null;
+  teachScienceMetrologyFoundation(): { unitScales: number; magnitudes: number };
   grownWordList(): Array<{ word: string; primes: number[] }>;
   // ── relations ───────────────────────────────────────────────────────────
   relations(): Relation[];

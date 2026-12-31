@@ -1,6 +1,6 @@
 /** The server's code revision — surfaced in /api/state so a stale process
  *  (running older source) is immediately identifiable from the UI. */
-export const SERVER_BUILD = '2026-09-10.1';
+export const SERVER_BUILD = '2026-12-29.1';
 
 /** The event-loop metronome's period, and the window its worst value covers. */
 const LOOP_PROBE_MS = 250;
@@ -46,7 +46,7 @@ import { ObserverSession } from '../observer/engine';
 import { OBSERVER_OPTIONS } from '../observer/options';
 import { TeacherAgent } from '../teacher/TeacherAgent';
 import type { AnswerProvenance } from '../teacher/agent/support';
-import type { DriveSignals } from '../teacher/drives';
+import type { DriveSignals, DriveValenceReport, TemperatureLaw } from '../teacher/drives';
 import { ACTIVE_DECK } from '../teacher/decks';
 import { ALL_CONVERSATION_PAIRS } from '../teacher/conversation';
 import { FilePersistenceStore } from './FilePersistenceStore';
@@ -57,16 +57,20 @@ import { TrainingLoop, EMPTY_TRAINING_STATS, type TrainingStats } from './traini
 import {
   Chaperone,
   OpenAICompatProvider,
-  semanticGraderForSettings,
+  createTwoTierSemanticGrader,
   type ChaperoneSettings,
   type TwoTierSemanticGrader
 } from '../teacher/chaperone';
+import type { ChaperoneChainSnapshot, FailoverChaperoneProvider } from '../teacher/chaperoneFailover';
+import { buildServerChaperoneChain } from './chaperoneChain';
 import { DefinitionsRunner } from './definitionsRunner';
 import { ruleStoreSnapshot } from '../teacher/rulesSnapshot';
 import { extractUnknownSubject, tokenizeText } from '../teacher/context';
 import { parseTaughtOrderBatch } from '../teacher/comparativeOrders';
 import type { ChaperoneProgressState } from '../learning/definitionsProgress';
-import type { LearningEvent } from '../learning/events';
+import type { PaperReviewOptions, PaperReviewReport } from '../learning/paperReviewTypes';
+import { makeEvent, type LearningEvent } from '../learning/events';
+import { reviewPaperWithTeacher } from '../teacher/science/paperReviewer';
 
 /**
  * The server-side observer: a long-lived ObserverSession + TeacherAgent that
@@ -104,6 +108,14 @@ export interface ServerSessionOptions {
   /** Chaperone settings for LLM-assisted training steps (server-configured —
    *  never browser state; absent = the deterministic steps only). */
   chaperone?: ChaperoneSettings;
+  /** Auto-discover local Ollama & free cloud backup providers (Hugging Face Router,
+   *  Gemini Free, Groq, Cerebras, OpenRouter `:free`) when primary is unreachable.
+   *  Defaults to `false` in unit tests and `true` on `main.ts` server boot. */
+  chaperoneAutoFallback?: boolean;
+  /** Explicit programmatic fallback providers (for server configuration & tests). */
+  chaperoneFallbacks?: readonly ChaperoneSettings[];
+  /** Minimum interval in ms between background LLM calls when running on a free cloud backup (default 4500 ms). */
+  cloudBackupIntervalMs?: number;
   /** R17: the loop also researches the subjects of its unanswered gaps
    *  through the chaperone each cycle (default false). */
   researchTopics?: boolean;
@@ -120,6 +132,8 @@ export interface ServerSessionOptions {
    *  Undefined keeps the measured defaults in trainingLoop.ts. */
   curriculumEvery?: number;
   curriculumBudget?: number;
+  /** Drive temperature & intrinsic motivation law (`'valence-plenum'` on live server by default). */
+  temperatureLaw?: TemperatureLaw;
 }
 
 export interface ServerSnapshot {
@@ -183,8 +197,10 @@ export interface ServerState {
   training: TrainingStats | null;
   /** Whether the loop is actively cycling right now. */
   trainingRunning: boolean;
-  /** True when a chaperone endpoint is configured (server-side only). */
+  /** True when a chaperone endpoint (or backup provider) is configured (server-side only). */
   chaperoneConfigured: boolean;
+  /** Sanitized health & active failover status across primary + free backup LLM providers (zero API keys). */
+  chaperoneStatus?: ChaperoneChainSnapshot;
   /** The definitions backfill run (server-side; the browser's is gone). */
   definitions: { running: boolean; progress: ChaperoneProgressState | null; result: string | null } | null;
   /** The oscillator field's live numbers (the substrate), read without
@@ -193,6 +209,10 @@ export interface ServerState {
   field: { coherence: number; entropy: number; orderParameter: number; traces: number; ticking: boolean } | null;
   /** The drive vector, non-perturbing snapshot (teacher/drives.ts). */
   drives: DriveSignals | null;
+  /** Active motivation temperature law (`'linear' | 'dark-trap' | 'valence-plenum'`). */
+  temperatureLaw: TemperatureLaw | null;
+  /** Live Plenum boundary valence readout (`flow`, `starved_dark_room`, `dissonant_overload`, `generative_overflow`). */
+  valence: DriveValenceReport | null;
   /** Task 39: the network entropy — how unsure the observer would be if
    *  asked about each concept it knows (bits; the closure measure). */
   knowledge: { concepts: number; total: number; mean: number; certain: number; conflicted: number; unknown: number } | null;
@@ -248,12 +268,16 @@ export class ServerSession {
       train: options.train ?? true,
       trainCadenceMs: options.trainCadenceMs ?? 400,
       chaperone: options.chaperone ?? { endpoint: '', apiKey: '', model: '' },
+      chaperoneAutoFallback: options.chaperoneAutoFallback ?? false,
+      chaperoneFallbacks: options.chaperoneFallbacks ?? [],
+      cloudBackupIntervalMs: options.cloudBackupIntervalMs ?? 4_500,
       researchTopics: options.researchTopics ?? false,
       store: options.store ?? 'sqlite',
       corpusDir: options.corpusDir ?? '',
       // 0 means "unset": the measured defaults in trainingLoop.ts stand.
       curriculumEvery: options.curriculumEvery ?? 0,
-      curriculumBudget: options.curriculumBudget ?? 0
+      curriculumBudget: options.curriculumBudget ?? 0,
+      temperatureLaw: options.temperatureLaw ?? 'valence-plenum'
     };
     this.store =
       this.options.store === 'sqlite'
@@ -278,11 +302,55 @@ export class ServerSession {
 
   private trainingLoop: TrainingLoop | null = null;
   private definitionsRunner: DefinitionsRunner | null = null;
+  private chaperoneChainInstance: FailoverChaperoneProvider | null = null;
+  private getOrCreateChaperoneChain(): FailoverChaperoneProvider {
+    if (this.chaperoneChainInstance === null) {
+      this.chaperoneChainInstance = buildServerChaperoneChain(this.options.chaperone, {
+        autoFallback: this.options.chaperoneAutoFallback,
+        fallbacks: this.options.chaperoneFallbacks,
+        onSwitch: ({ to, reason, isBackup }) => {
+          const event = makeEvent({
+            kind: 'system',
+            label: 'chaperone',
+            text: isBackup
+              ? `switched to backup teacher LLM ${to} (${reason})`
+              : `primary teacher LLM active: ${to}`
+          });
+          this.broadcast({ kind: 'learning', at: event.at, events: [event] });
+        }
+      });
+    }
+    return this.chaperoneChainInstance;
+  }
+
+  /** Clear provider cooldown timers so newly started local servers (LM Studio / Ollama) are re-probed immediately. */
+  resetChaperoneCooldowns(): ChaperoneChainSnapshot {
+    const chain = this.getOrCreateChaperoneChain();
+    chain.resetCooldowns();
+    return chain.statusSnapshot();
+  }
+
   /** Cached two-tier semantic grader so fast-tier demotion persists across calls. */
   private graderInstance: TwoTierSemanticGrader | null | undefined = undefined;
   private getOrCreateGrader(): TwoTierSemanticGrader | null {
     if (this.graderInstance === undefined) {
-      this.graderInstance = semanticGraderForSettings(this.options.chaperone);
+      const chain = this.getOrCreateChaperoneChain();
+      if (chain.size === 0) {
+        this.graderInstance = null;
+      } else {
+        const fastModel = this.options.chaperone.fastModel?.trim() ?? '';
+        const fastProvider =
+          fastModel.length > 0 &&
+          this.options.chaperone.endpoint.trim().length > 0 &&
+          fastModel !== this.options.chaperone.model.trim()
+            ? new OpenAICompatProvider({
+                ...this.options.chaperone,
+                model: fastModel,
+                skipTransportRetry: true
+              })
+            : null;
+        this.graderInstance = createTwoTierSemanticGrader(chain, fastProvider);
+      }
     }
     return this.graderInstance;
   }
@@ -293,8 +361,11 @@ export class ServerSession {
    *  the /api/train toggle used to build it twice, field by field). */
   private createTrainingLoop(): TrainingLoop | null {
     if (this.teacher === null) return null;
+    const chain = this.getOrCreateChaperoneChain();
     return new TrainingLoop(this.teacher, {
       settings: this.options.chaperone,
+      sharedProvider: chain,
+      cloudBackupIntervalMs: this.options.cloudBackupIntervalMs,
       cadenceMs: this.options.trainCadenceMs,
       // ANALYSIS.md §6 #16: the boot-time loop dropped this flag, so
       // `--research-topics` was inert until training was toggled via the API.
@@ -330,6 +401,7 @@ export class ServerSession {
       true
     );
     this.teacher = teacher;
+    teacher.setTemperatureLaw(this.options.temperatureLaw);
     await teacher.attachOptionalEnterpriseExtensions();
 
     const restored = await teacher.restoreFromPersistence();
@@ -359,6 +431,9 @@ export class ServerSession {
     // a 4.8s cold graph build on interactive HTTP queries, while keeping tiny test
     // fixtures fast.
     if (this.restored >= 1000) {
+      if (this.options.train) {
+        teacher.teachScienceMetrologyFoundation();
+      }
       teacher.relations();
     }
 
@@ -461,6 +536,13 @@ export class ServerSession {
     }
   }
 
+  /** Switch the observer's active drive motivation law at runtime. */
+  setTemperatureLaw(law: TemperatureLaw): TemperatureLaw {
+    if (this.teacher === null) throw new Error('observer not booted');
+    this.teacher.setTemperatureLaw(law);
+    return this.teacher.temperatureLawView();
+  }
+
   /** Priority yield guard so incoming `/api/chat` turns pause background training slices immediately. */
   withInteractivePriority<T>(fn: () => T): T {
     this.trainingLoop?.beginInteractiveTurn();
@@ -550,8 +632,8 @@ export class ServerSession {
     graded: ReturnType<TeacherAgent['gradeCreativeWithReliability']> | null;
   }> {
     if (this.teacher === null) throw new Error('observer not booted');
-    const settings = this.options.chaperone;
-    if (settings.endpoint.trim().length === 0) {
+    const chain = this.getOrCreateChaperoneChain();
+    if (chain.size === 0) {
       return {
         score: null,
         feedback: 'grading unavailable — configure a teacher model on the server',
@@ -570,7 +652,7 @@ export class ServerSession {
         outcome?.score ?? null,
         utterance,
         answer,
-        activeGraderName || settings.model || settings.endpoint
+        activeGraderName || this.options.chaperone.model || this.options.chaperone.endpoint
       );
       const feedback =
         graded.untrusted === true
@@ -672,23 +754,30 @@ export class ServerSession {
    */
   async answerGap(cue: string): Promise<{ answered: boolean; cue: string; response: string | null; error: string | null }> {
     if (this.teacher === null) throw new Error('observer not booted');
-    const settings = this.options.chaperone;
-    if (settings.endpoint.trim().length === 0) {
+    const chain = this.getOrCreateChaperoneChain();
+    if (chain.size === 0) {
       return { answered: false, cue, response: null, error: 'no teacher model configured on the server' };
     }
+    // If every provider was cooling down and the user explicitly clicked
+    // "ask the teacher model to answer", re-probe immediately in case LM Studio
+    // or Ollama was just launched.
+    if (!chain.hasAvailableProvider()) {
+      chain.resetCooldowns();
+    }
     try {
-      const provider = new OpenAICompatProvider(settings);
-      const chaperone = new Chaperone(provider);
+      const chaperone = new Chaperone(chain);
       const existingCues = this.teacher.listConversationPairs().map((pair) => pair.cue);
       const run = await chaperone.answerGaps({ gaps: [cue], existingCues, signal: undefined });
       const pair = run.pairs[0];
       if (pair === undefined || this.teacher.teachResponse(pair) === null) {
-        return { answered: false, cue, response: null, error: run.error ?? 'the teacher model produced no valid answer' };
+        const rawErr = run.error ?? 'the teacher model produced no valid answer';
+        return { answered: false, cue, response: null, error: rawErr };
       }
       this.teacher.respond(pair.cue);
       return { answered: true, cue: pair.cue, response: pair.response, error: null };
     } catch (error) {
-      return { answered: false, cue, response: null, error: error instanceof Error ? error.message : String(error) };
+      const rawErr = error instanceof Error ? error.message : String(error);
+      return { answered: false, cue, response: null, error: rawErr };
     }
   }
 
@@ -701,7 +790,8 @@ export class ServerSession {
         this.teacher,
         this.store,
         this.options.chaperone,
-        (events) => this.broadcast({ kind: 'learning', at: Date.now(), events })
+        (events) => this.broadcast({ kind: 'learning', at: Date.now(), events }),
+        this.getOrCreateChaperoneChain()
       );
     }
     return this.definitionsRunner.start();
@@ -759,6 +849,8 @@ export class ServerSession {
       },
       drives: {
         signals: teacher.driveSignalsStatic(),
+        temperatureLaw: teacher.temperatureLawView(),
+        valence: teacher.intrinsicValenceView(),
         behaviorWeights: teacher.driveWeights(),
         outcomes: teacher.behaviorOutcomeCounts()
       },
@@ -895,6 +987,14 @@ export class ServerSession {
     this.broadcast({ kind: 'lifecycle', at: Date.now(), event: 'sleep', detail: 'observer paused' });
   }
 
+  /** Run the read-only 7-layer scientific manuscript referee over the server's loaded STEM memory. */
+  async reviewPaper(manuscript: string, options: PaperReviewOptions = {}): Promise<PaperReviewReport> {
+    if (this.teacher === null) {
+      throw new Error('observer not booted');
+    }
+    return reviewPaperWithTeacher(this.teacher, manuscript, options);
+  }
+
   async shutdown(): Promise<void> {
     if (this.autosaveTimer !== null) {
       clearInterval(this.autosaveTimer);
@@ -946,6 +1046,7 @@ export class ServerSession {
     const teacher = this.teacher;
     const words = teacher?.listWords() ?? [];
     const report = teacher?.conversationReport();
+    const chainSnapshot = this.getOrCreateChaperoneChain().statusSnapshot();
     return {
       status: this.status,
       error: this.errorMessage,
@@ -964,7 +1065,8 @@ export class ServerSession {
       build: SERVER_BUILD,
       training: this.trainingLoop !== null ? this.trainingLoop.statistics() : (this.options.train ? EMPTY_TRAINING_STATS : null),
       trainingRunning: this.trainingLoop?.running ?? false,
-      chaperoneConfigured: this.options.chaperone.endpoint.trim().length > 0,
+      chaperoneConfigured: chainSnapshot.configured,
+      chaperoneStatus: chainSnapshot,
       definitions:
         this.definitionsRunner !== null
           ? { running: this.definitionsRunner.running, progress: this.definitionsRunner.progress(), result: this.definitionsRunner.result() }
@@ -975,6 +1077,8 @@ export class ServerSession {
           : { maxLagMs: this.loopMaxLagMs, windowMs: Math.max(1, Date.now() - this.loopWindowStart), skippedSaves: this.skippedSaves },
       field: this.fieldState(),
       drives: teacher !== null ? teacher.driveSignalsStatic() : null,
+      temperatureLaw: teacher !== null ? teacher.temperatureLawView() : null,
+      valence: teacher !== null ? teacher.intrinsicValenceView() : null,
       knowledge: this.knowledgeState(teacher)
     };
   }

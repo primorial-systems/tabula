@@ -284,6 +284,29 @@ export function RelationsMixin<TBase extends Constructor<TeacherAgentCore & Cros
       for (const negation of result.negations) {
         this.storeNegation(negation.subject, negation.predicate, negation.object, `${source}: ${negation.sentence}`, 'reading');
       }
+      for (const quant of result.quantitativeProperties ?? []) {
+        const val = quant.value ?? (quant.low + quant.high) / 2;
+        this.ingestScienceTrace(quant.sentence, {
+          kind: 'material-property',
+          material: quant.subject,
+          property: quant.property,
+          value: val,
+          low: quant.low,
+          high: quant.high,
+          unit: quant.unit,
+          scope: quant.scope?.within ?? null,
+          source
+        });
+        this.ingestScienceTrace(quant.sentence, {
+          kind: quant.value === null || quant.low !== quant.high ? 'taught-magnitude' : 'seen-quantity',
+          what: `${quant.subject} ${quant.property}`,
+          value: val,
+          low: quant.low,
+          high: quant.high,
+          unit: quant.unit,
+          note: `${source}${quant.scope !== null ? ` [within: ${quant.scope.within}]` : ''}`
+        });
+      }
       // The reading list: unknown words the passage exposed, most frequent
       // first — the curriculum's next lesson and the observer's next question.
       const unknownWords = [...result.unknownWords.entries()]

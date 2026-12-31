@@ -111,12 +111,18 @@ export async function runAutonomousCycle(
     reviewsPerCycle?: number;
     /** Optional cooperative priority yield so interactive HTTP turns preempt background training. */
     yieldSlice?: () => Promise<void>;
+    /** When false, skip all LLM-dependent sub-steps cleanly so deterministic training continues offline without errors. */
+    allowLlm?: boolean;
+    /** Cap on LLM calls per cycle (e.g. `1` when pacing free-tier cloud backup APIs; unbounded for local servers). */
+    maxLlmCallsPerCycle?: number;
   } = {}
 ): Promise<AutonomousCycleResult> {
   const events: AutonomousEvent[] = [];
   const wordsPerCycle = options.wordsPerCycle ?? WORDS_PER_CYCLE;
   const reviewsPerCycle = options.reviewsPerCycle ?? REVIEWS_PER_CYCLE;
   const yieldSlice = options.yieldSlice;
+  const allowLlm = options.allowLlm ?? true;
+  const maxLlmCalls = options.maxLlmCallsPerCycle ?? Number.POSITIVE_INFINITY;
   let phrasesTaught = 0;
   let wordsTaught = 0;
   let wordsReviewed = 0;
@@ -125,6 +131,7 @@ export async function runAutonomousCycle(
   let llmCalls = 0;
   let selfAnswered = 0;
   let drill: DrillResult | null = null;
+  const canCallLlm = (): boolean => allowLlm && llmCalls < maxLlmCalls;
 
   // 1. Gaps first — the observer learns from the conversations it had.
   //    The exchange generator answers QUESTIONS and short unknown-word
@@ -141,7 +148,7 @@ export async function runAutonomousCycle(
     // mistake for an answer.
     return tokenizeText(gap).length < 4;
   });
-  if (gaps.length > 0) {
+  if (gaps.length > 0 && canCallLlm()) {
     llmCalls += 1;
     const run = await chaperone.answerGaps({
       gaps,
@@ -247,7 +254,7 @@ export async function runAutonomousCycle(
   //     One proposal per cycle keeps the loop moving instead of stalling
   //     on a family whose question is open.
   for (const question of teacher.pendingRuleQuestionsView()) {
-    if (signal?.aborted === true) break;
+    if (signal?.aborted === true || !canCallLlm()) break;
     const concept = CHECKABLE_CONCEPTS.find((candidate) => candidate.word === question.concept);
     if (concept === undefined) continue;
     llmCalls += 1;
@@ -260,45 +267,47 @@ export async function runAutonomousCycle(
 
   // 5. The LLM talks; the observer answers; teach if it did not know.
   if (yieldSlice !== undefined) await yieldSlice();
-  const level = `memorized ${teacher.listConversationPairs().length} exchanges`;
-  llmCalls += 1;
-  const proposedCues = options.proposedCues;
-  const existingCues = [...teacher.listConversationPairs().map((pair) => pair.cue), ...(proposedCues ?? [])];
-  const run = await chaperone.generateConversationPairs({
-    count: 1,
-    existingCues,
-    level,
-    signal
-  });
-  for (const pair of run.pairs) proposedCues?.add(pair.cue);
-  if (run.error !== null && run.error !== 'aborted') {
-    events.push({ role: 'system', text: `exchange proposal failed: ${run.error}`, meta: 'error' });
-  } else {
-    const pair = run.pairs[0];
-    if (pair) {
-      events.push({ role: 'llm', text: pair.cue });
-      const answer = teacher.chatAnswer(pair.cue);
-      if (answer.mode === 'memorized' && answer.response === pair.response) {
-        events.push({ role: 'observer', text: answer.response, meta: 'recalled' });
-        selfAnswered += 1;
-      } else {
-        events.push({
-          role: 'observer',
-          text:
-            answer.mode === 'ask'
-              ? answer.response
-              : answer.mode === 'decline'
-                ? "I don't know that yet."
-                : answer.response,
-          meta: answer.mode
-        });
-        if (teacher.teachResponse(pair) !== null) {
-          phrasesTaught += 1;
-          // Drill the new exchange immediately so recall competency (produced
-          // / taught) does not get diluted by every new phrase — this is what
-          // keeps creative mode unlocked as the curriculum grows.
-          teacher.respond(pair.cue);
-          events.push({ role: 'system', text: `taught: "${pair.cue}" → "${pair.response}"`, meta: 'pair' });
+  if (canCallLlm()) {
+    const level = `memorized ${teacher.listConversationPairs().length} exchanges`;
+    llmCalls += 1;
+    const proposedCues = options.proposedCues;
+    const existingCues = [...teacher.listConversationPairs().map((pair) => pair.cue), ...(proposedCues ?? [])];
+    const run = await chaperone.generateConversationPairs({
+      count: 1,
+      existingCues,
+      level,
+      signal
+    });
+    for (const pair of run.pairs) proposedCues?.add(pair.cue);
+    if (run.error !== null && run.error !== 'aborted') {
+      events.push({ role: 'system', text: `exchange proposal failed: ${run.error}`, meta: 'error' });
+    } else {
+      const pair = run.pairs[0];
+      if (pair) {
+        events.push({ role: 'llm', text: pair.cue });
+        const answer = teacher.chatAnswer(pair.cue);
+        if (answer.mode === 'memorized' && answer.response === pair.response) {
+          events.push({ role: 'observer', text: answer.response, meta: 'recalled' });
+          selfAnswered += 1;
+        } else {
+          events.push({
+            role: 'observer',
+            text:
+              answer.mode === 'ask'
+                ? answer.response
+                : answer.mode === 'decline'
+                  ? "I don't know that yet."
+                  : answer.response,
+            meta: answer.mode
+          });
+          if (teacher.teachResponse(pair) !== null) {
+            phrasesTaught += 1;
+            // Drill the new exchange immediately so recall competency (produced
+            // / taught) does not get diluted by every new phrase — this is what
+            // keeps creative mode unlocked as the curriculum grows.
+            teacher.respond(pair.cue);
+            events.push({ role: 'system', text: `taught: "${pair.cue}" → "${pair.response}"`, meta: 'pair' });
+          }
         }
       }
     }
@@ -319,7 +328,7 @@ export async function runAutonomousCycle(
       events.push({ role: 'observer', text: reply.sentence, meta: 'creative' });
       events.push({ role: 'system', text: `creative practice ungraded — grader "${grader.name}" is untrusted (grader check)`, meta: 'grade' });
       selfAnswered += 1;
-    } else if (reply.sentence.trim().length > 0) {
+    } else if (reply.sentence.trim().length > 0 && canCallLlm()) {
       events.push({ role: 'observer', text: reply.sentence, meta: 'creative' });
       selfAnswered += 1;
       llmCalls += 1;
@@ -373,7 +382,7 @@ export async function runAutonomousCycle(
   // 7. Curiosity: the observer asks about something IT wants to learn; the
   //    LLM answers, and the answer is memorized (decay decides its fate).
   if (yieldSlice !== undefined) await yieldSlice();
-  const curiosity = signal?.aborted === true ? null : teacher.curiosityQuestion();
+  const curiosity = signal?.aborted === true || !canCallLlm() ? null : teacher.curiosityQuestion();
   if (curiosity !== null) {
     events.push({ role: 'observer', text: curiosity, meta: 'curious' });
     llmCalls += 1;

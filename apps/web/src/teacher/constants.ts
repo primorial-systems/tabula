@@ -310,7 +310,7 @@ export const CONSTANTS: readonly ConstantEntry[] = [
     class: 'safety',
     value: 3,
     file: 'apps/web/src/teacher/chaperone.ts',
-    line: 565,
+    line: 632,
     note: 'Bounded LLM concurrency in the chaperone fill pass.'
   },
   {
@@ -318,7 +318,7 @@ export const CONSTANTS: readonly ConstantEntry[] = [
     class: 'safety',
     value: 6,
     file: 'apps/web/src/teacher/chaperone.ts',
-    line: 612,
+    line: 698,
     note: 'Bounded ledger — relations extracted per word are capped.'
   },
   {

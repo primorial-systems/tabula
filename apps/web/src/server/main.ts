@@ -57,6 +57,7 @@ import { ServerSession } from './ServerSession';
 import { loadEnvFile } from '../env';
 import { startHttpServer } from './http';
 import { applyCalibratedGates, CALIBRATED_GATE_SCORES, type CalibratedGatesArtifact } from '../teacher/calibration';
+import type { TemperatureLaw } from '../teacher/drives';
 
 /**
  * Minimal .env loader (zero dependencies): KEY=VALUE lines, `#` comments.
@@ -102,12 +103,19 @@ const CHAPERONE_ENDPOINT = process.env.OBSERVER_CHAPERONE_ENDPOINT ?? arg('--cha
 const CHAPERONE_KEY = process.env.OBSERVER_CHAPERONE_KEY ?? arg('--chaperone-key', '');
 const CHAPERONE_MODEL = process.env.OBSERVER_CHAPERONE_MODEL ?? arg('--chaperone-model', '');
 const CHAPERONE_FAST_MODEL = process.env.OBSERVER_CHAPERONE_FAST_MODEL ?? arg('--chaperone-fast-model', '');
+const CHAPERONE_AUTO_FALLBACK =
+  process.env.OBSERVER_CHAPERONE_AUTO_FALLBACK !== '0' && !process.argv.includes('--no-chaperone-fallback');
 const RESEARCH_TOPICS = process.env.OBSERVER_RESEARCH_TOPICS === '1' || process.argv.includes('--research-topics');
 const TRAIN = !process.argv.includes('--no-train');
 // SQLITE IS THE DEFAULT since 2026-09-10 (it was written, tested, and then
 // never switched on: the default stayed 'json' and no script asked for
 // anything else). `--store json` still selects the legacy files.
 const STORE = process.env.OBSERVER_STORE ?? arg('--store', 'sqlite');
+const RAW_TEMP_LAW = (process.env.OBSERVER_TEMPERATURE_LAW ?? arg('--temperature-law', 'valence-plenum')).trim();
+const TEMPERATURE_LAW: TemperatureLaw =
+  RAW_TEMP_LAW === 'linear' || RAW_TEMP_LAW === 'dark-trap' || RAW_TEMP_LAW === 'valence-plenum'
+    ? RAW_TEMP_LAW
+    : 'valence-plenum';
 const CORPUS_FLAG = process.env.OBSERVER_CORPUS ?? arg('--corpus', '');
 const CORPUS = CORPUS_FLAG.length > 0 ? resolve(CORPUS_FLAG) : existsSync(resolve('./corpus')) ? resolve('./corpus') : '';
 
@@ -122,6 +130,7 @@ const positive = (value: string | undefined): number | undefined => {
 };
 const CURRICULUM_EVERY = positive(process.env.OBSERVER_CURRICULUM_EVERY);
 const CURRICULUM_BUDGET = positive(process.env.OBSERVER_CURRICULUM_BUDGET);
+const CLOUD_BACKUP_INTERVAL_MS = positive(process.env.OBSERVER_CLOUD_BACKUP_INTERVAL_MS);
 
 const SHIPPED_SMF_OFF_GATES = new URL('../../../../bench/calibration/conversation-gates-smf-off.json', import.meta.url).pathname;
 // Phase 10A: Default the standalone observer server to the verified `smf-off`
@@ -176,10 +185,13 @@ async function main(): Promise<void> {
     compositionSeed: SEED,
     train: TRAIN,
     store: STORE === 'json' ? 'json' : 'sqlite',
+    temperatureLaw: TEMPERATURE_LAW,
     researchTopics: RESEARCH_TOPICS,
     corpusDir: CORPUS.length > 0 ? CORPUS : undefined,
     curriculumEvery: CURRICULUM_EVERY,
     curriculumBudget: CURRICULUM_BUDGET,
+    chaperoneAutoFallback: CHAPERONE_AUTO_FALLBACK,
+    cloudBackupIntervalMs: CLOUD_BACKUP_INTERVAL_MS,
     chaperone:
       CHAPERONE_ENDPOINT.length > 0
         ? {
@@ -278,6 +290,12 @@ async function main(): Promise<void> {
     `[observer-server] booted — ${state.learned}/${state.total} words · competency ${(state.competency * 100).toFixed(1)}% · ` +
       `restored ${state.restored} traces${state.freshTrained ? ' (fresh core trained)' : ''} · data ${DATA_DIR} · store ${STORE}` +
       ` · readout ${process.env.OBSERVER_SMF_WEIGHT !== undefined && Number(process.env.OBSERVER_SMF_WEIGHT) === 0 ? 'smf-off (index-only)' : 'control (SMF term on)'}` +
+      ` · motivation ${state.temperatureLaw ?? TEMPERATURE_LAW} (${state.valence?.regime ?? 'flow'})` +
+      ` · chaperone ${
+        state.chaperoneStatus !== undefined && state.chaperoneStatus.providers.length > 0
+          ? state.chaperoneStatus.providers.map((p) => `${p.label}[${p.model}]`).join(' -> ')
+          : 'none (deterministic only)'
+      }` +
       ` · extensions ${loadedSuiteName}` +
       (GATES_FILE.length > 0 ? ' · calibrated gates' : ' · hand-constant gates') +
       (CORPUS.length > 0 ? ` · corpus ${CORPUS}` : ' · no corpus') +

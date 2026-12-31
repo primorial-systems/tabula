@@ -14,6 +14,7 @@ import {
   NullChaperoneProvider,
   OpenAICompatProvider,
   type ChaperoneBatchResult,
+  type ChaperoneProvider,
   type ChaperoneSettings
 } from '../teacher/chaperone';
 import { MAX_CONCURRENCY } from '../teacher/chaperone';
@@ -35,7 +36,8 @@ export class DefinitionsRunner {
     private readonly teacher: TeacherAgent,
     private readonly store: PersistenceStore,
     private readonly settings: ChaperoneSettings,
-    private readonly onEvents: (events: readonly LearningEvent[]) => void
+    private readonly onEvents: (events: readonly LearningEvent[]) => void,
+    private readonly sharedProvider?: ChaperoneProvider
   ) {}
 
   get running(): boolean {
@@ -58,7 +60,11 @@ export class DefinitionsRunner {
     if (target.length === 0) return false;
 
     const provider =
-      this.settings.endpoint.trim().length > 0 ? new OpenAICompatProvider(this.settings) : new NullChaperoneProvider();
+      this.sharedProvider !== undefined
+        ? this.sharedProvider
+        : this.settings.endpoint.trim().length > 0
+          ? new OpenAICompatProvider(this.settings)
+          : new NullChaperoneProvider();
     const chaperone = new Chaperone(provider);
     const controller = new AbortController();
     this.controller = controller;

@@ -98,7 +98,7 @@ export class ObserverSession {
    * tags the trace (e.g. `{ kind: 'conversation', cue }`) so recall can
    * distinguish learned words from learned exchanges.
    */
-  storeMemory(content: string, options: { metadata?: Record<string, unknown> } = {}): TraceLike | null {
+  storeMemory(content: string, options: { importance?: number; metadata?: Record<string, unknown> } = {}): TraceLike | null {
     return this.observer.storeMemory(content, options);
   }
 

@@ -392,7 +392,18 @@ function route(req: IncomingMessage, res: ServerResponse, server: ServerSession)
 
       if (path === '/api/train') {
         server.setTraining(body.run === true);
-        sendJson(res, 200, { training: server.state().training });
+        sendJson(res, 200, { trainingRunning: server.state().trainingRunning, training: server.state().training });
+        return;
+      }
+
+      if (path === '/api/temperature-law') {
+        const rawLaw = String(body.law ?? '').trim();
+        if (rawLaw !== 'linear' && rawLaw !== 'dark-trap' && rawLaw !== 'valence-plenum') {
+          sendJson(res, 400, { error: 'law must be linear, dark-trap, or valence-plenum' });
+          return;
+        }
+        const applied = server.setTemperatureLaw(rawLaw);
+        sendJson(res, 200, { temperatureLaw: applied, valence: server.state().valence });
         return;
       }
 
@@ -422,6 +433,29 @@ function route(req: IncomingMessage, res: ServerResponse, server: ServerSession)
       if (path === '/api/definitions/cancel') {
         server.cancelDefinitions();
         sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      if (path === '/api/chaperone/reset') {
+        const chaperoneStatus = server.resetChaperoneCooldowns();
+        sendJson(res, 200, { ok: true, chaperoneStatus });
+        return;
+      }
+
+      if (path === '/api/review-paper') {
+        const manuscript = typeof body.manuscript === 'string' ? body.manuscript : '';
+        if (manuscript.trim().length === 0) {
+          throw new HttpError(400, 'manuscript text is required');
+        }
+        const rawOpts =
+          body.options !== null && typeof body.options === 'object'
+            ? (body.options as Record<string, unknown>)
+            : {};
+        const report = await server.reviewPaper(manuscript, {
+          verifyCitationsOnline: rawOpts.verifyCitationsOnline === true,
+          citationTimeoutMs: typeof rawOpts.citationTimeoutMs === 'number' ? rawOpts.citationTimeoutMs : undefined
+        });
+        sendJson(res, 200, { report });
         return;
       }
 

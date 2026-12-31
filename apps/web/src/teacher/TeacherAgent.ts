@@ -358,6 +358,11 @@ export class TeacherAgent extends TeacherAgentComposed {
     return [...this.conjectureLedger];
   }
 
+  /** Record a multi-regime experimental conjecture discovered during classroom practice. */
+  ingestExperimentConjecture(claim: Conjecture): void {
+    this.recordConjecture(claim);
+  }
+
   /** SurfaceOS Tier-1 exact prime-divisor Hasse taxonomic lattice over active `is-a` edges. */
   taxonomicLattice(): DivisorHasseLattice {
     return new DivisorHasseLattice(this.relations(), deniedFromNegations(this.negations));
@@ -387,6 +392,11 @@ export class TeacherAgent extends TeacherAgentComposed {
   /** Task 103 (Port 3): `BoundSource` read from taught magnitude traces and observed quantity sightings. */
   liveScienceMagnitudeBounds(): BoundSource {
     return liveMagnitudeBounds(this.session.observer.getMemoryBank().all(), this.liveScienceScales()).bounds;
+  }
+
+  /** Read-only snapshot of stored memory traces for science/referee operators. */
+  scienceMemoryTraces(): ReadonlyArray<{ id: string; content: string; metadata?: Record<string, unknown> }> {
+    return this.session.observer.getMemoryBank().all();
   }
 
   /** Ingest one `TaughtMagnitude` curriculum/conversational sentence into memory with provenance. */
@@ -2348,7 +2358,14 @@ export class TeacherAgent extends TeacherAgentComposed {
         ruleStore: this.ruleStore,
         compiledRules: this.compiledRules
       });
-      if (science !== null && (!underivableComputation || science.kind === 'unit-conversion')) {
+      if (
+        science !== null &&
+        (!underivableComputation ||
+          science.kind === 'unit-conversion' ||
+          science.kind === 'constitutive-solve' ||
+          science.kind === 'materials-selection' ||
+          science.kind === 'ask')
+      ) {
         if (science.kind === 'conjecture') {
           this.recordConjecture(science.conjecture);
           this.workingMemory.note('observer', science.response);
@@ -2361,6 +2378,44 @@ export class TeacherAgent extends TeacherAgentComposed {
               traceIds: [],
               edges: science.edges,
               operatorId: science.operatorId
+            }
+          });
+        }
+        if (science.kind === 'materials-selection') {
+          noteObserverReply(science.response);
+          this.noteAnswerMode('operator');
+          return finish({
+            mode: 'operator',
+            response: science.response,
+            operator: {
+              kind: 'compiled-rule',
+              concept: science.objectiveLabel,
+              drill: 'science-materials',
+              answer: science.response
+            },
+            provenance: {
+              traceIds: science.traceIds,
+              edges: science.edges,
+              operatorId: 'ashby.select'
+            }
+          });
+        }
+        if (science.kind === 'constitutive-solve') {
+          noteObserverReply(science.response);
+          this.noteAnswerMode('operator');
+          return finish({
+            mode: 'operator',
+            response: science.response,
+            operator: {
+              kind: 'compiled-rule',
+              concept: science.lawId,
+              drill: 'science-constitutive',
+              answer: science.response
+            },
+            provenance: {
+              traceIds: science.traceIds,
+              edges: science.edges,
+              operatorId: `constitutive:${science.lawId}`
             }
           });
         }

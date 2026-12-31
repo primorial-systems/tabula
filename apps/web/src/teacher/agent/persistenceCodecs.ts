@@ -78,7 +78,13 @@ export function parseEdgeSources(value: unknown): Map<string, SourceClass[]> {
  *  tagged nothing and held only chaperone edges). Regex/authored edges are
  *  never persisted — they are re-derived from the deck. */
 export function ingestedOrigin(value: unknown): Relation['origin'] {
-  return value === 'conceptnet' || value === 'reading' ? value : 'chaperone';
+  return value === 'conceptnet' || value === 'reading' || value === 'science' ? value : 'chaperone';
+}
+
+function parseRelationScope(value: unknown): Relation['scope'] {
+  const rec = asRecord(value);
+  if (rec === null || typeof rec.within !== 'string' || rec.within.trim().length === 0) return undefined;
+  return { within: rec.within.trim() };
 }
 
 function relationRows(value: unknown): Array<Record<string, unknown>> {
@@ -94,26 +100,34 @@ function relationRows(value: unknown): Array<Record<string, unknown>> {
 
 /** Ingested edges (the chaperone/curriculum tier). */
 export function parseRelations(value: unknown): Relation[] {
-  return relationRows(value).map((row) => ({
-    subject: row.subject as string,
-    predicate: row.predicate as Relation['predicate'],
-    object: row.object as string,
-    source: typeof row.source === 'string' ? row.source : '',
-    origin: ingestedOrigin(row.origin)
-  }));
+  return relationRows(value).map((row) => {
+    const scope = parseRelationScope(row.scope);
+    return {
+      subject: row.subject as string,
+      predicate: row.predicate as Relation['predicate'],
+      object: row.object as string,
+      source: typeof row.source === 'string' ? row.source : '',
+      origin: ingestedOrigin(row.origin),
+      ...(scope !== undefined ? { scope } : {})
+    };
+  });
 }
 
 /** M5: the standing hypothesis tier — kept as hypothesis, origin preserved. */
 export function parseHypothesisEdges(value: unknown): Relation[] {
-  return relationRows(value).map((row) => ({
-    subject: row.subject as string,
-    predicate: row.predicate as Relation['predicate'],
-    object: row.object as string,
-    source: typeof row.source === 'string' ? row.source : '',
-    origin: (typeof row.origin === 'string' ? row.origin : 'regex') as Relation['origin'],
-    sourceClasses: Array.isArray(row.sourceClasses) ? row.sourceClasses.filter(isSourceClass) : undefined,
-    tier: 'hypothesis' as const
-  }));
+  return relationRows(value).map((row) => {
+    const scope = parseRelationScope(row.scope);
+    return {
+      subject: row.subject as string,
+      predicate: row.predicate as Relation['predicate'],
+      object: row.object as string,
+      source: typeof row.source === 'string' ? row.source : '',
+      origin: (typeof row.origin === 'string' ? row.origin : 'regex') as Relation['origin'],
+      sourceClasses: Array.isArray(row.sourceClasses) ? row.sourceClasses.filter(isSourceClass) : undefined,
+      tier: 'hypothesis' as const,
+      ...(scope !== undefined ? { scope } : {})
+    };
+  });
 }
 
 /** Executable drill rules — a program that cannot parse is not a rule. */

@@ -34,11 +34,13 @@ import {
   type ChaperoneSettings,
   type TwoTierSemanticGrader
 } from '../teacher/chaperone';
+import type { FailoverChaperoneProvider } from '../teacher/chaperoneFailover';
 import { fromAutonomousEvent, makeEvent, type LearningEvent } from '../learning/events';
 import { checkGrader, describeGraderCheck, graderProbesFrom } from '../teacher/graderCheck';
 import type { SemanticGrader } from '../teacher/chaperone';
 import { CurriculumFeeder, describeFeed, discoverSources } from '../curriculum/registry';
 import { describeEntropy, type NetworkEntropyReport } from '../teacher/networkEntropy';
+import { harvestScienceTopic } from '../teacher/science/scienceHarvester';
 
 export interface TrainingStats {
   cycles: number;
@@ -156,6 +158,10 @@ export interface TrainingLoopOptions {
   curriculumBudget?: number;
   /** Provider factory (tests inject stubs; default: the settings' provider). */
   providerFactory?: (settings: ChaperoneSettings) => ChaperoneProvider;
+  /** Optional shared `FailoverChaperoneProvider` chain managed by `ServerSession`. */
+  sharedProvider?: FailoverChaperoneProvider;
+  /** Minimum interval in ms between background LLM calls when running on a free cloud backup (default 4500 ms ≈ 13 RPM). */
+  cloudBackupIntervalMs?: number;
   onEvents?: (events: readonly LearningEvent[]) => void;
   onCycle?: (stats: Readonly<TrainingStats>) => void;
   onError?: (message: string) => void;
@@ -240,23 +246,32 @@ export class TrainingLoop {
 
   private async run(controller: AbortController): Promise<void> {
     const settings = this.options.settings;
-    const provider =
-      this.options.providerFactory !== undefined
-        ? this.options.providerFactory(settings)
-        : settings.endpoint.trim().length > 0
-          ? new OpenAICompatProvider(settings)
-          : new NullChaperoneProvider();
+    const shared = this.options.sharedProvider;
+    const provider: ChaperoneProvider =
+      shared !== undefined
+        ? shared.size > 0
+          ? shared
+          : new NullChaperoneProvider()
+        : this.options.providerFactory !== undefined
+          ? this.options.providerFactory(settings)
+          : settings.endpoint.trim().length > 0
+            ? new OpenAICompatProvider(settings)
+            : new NullChaperoneProvider();
     const chaperone = new Chaperone(provider);
     const fastModel = settings.fastModel?.trim() ?? '';
     const fastProvider =
-      fastModel.length > 0 && fastModel !== settings.model.trim()
+      shared === undefined && fastModel.length > 0 && fastModel !== settings.model.trim()
         ? this.options.providerFactory !== undefined
           ? this.options.providerFactory({ ...settings, model: fastModel })
           : settings.endpoint.trim().length > 0
             ? new OpenAICompatProvider({ ...settings, model: fastModel })
             : null
         : null;
-    const grader = createTwoTierSemanticGrader(provider, fastProvider);
+    const grader = provider instanceof NullChaperoneProvider ? null : createTwoTierSemanticGrader(provider, fastProvider);
+    const cloudIntervalMs = this.options.cloudBackupIntervalMs ?? 4_500;
+    let lastCloudLlmAt = 0;
+    let lastCheckedGraderName: string | null = null;
+    let announcedAllCoolingDown = false;
     const checkEvery = this.options.graderCheckEvery ?? GRADER_CHECK_EVERY;
     if (this.options.corpusDir !== undefined && this.feeder === null) {
       const sources = discoverSources(this.options.corpusDir);
@@ -286,8 +301,39 @@ export class TrainingLoop {
     try {
       while (!controller.signal.aborted) {
         try {
-          if (grader !== null && checkEvery > 0 && this.stats.cycles % checkEvery === 0) {
+          const providerReady = shared === undefined ? !(provider instanceof NullChaperoneProvider) : shared.hasAvailableProvider();
+          if (shared !== undefined && shared.size > 0) {
+            if (!providerReady && !announcedAllCoolingDown) {
+              announcedAllCoolingDown = true;
+              const waitSec = Math.ceil(shared.nextAvailableInMs() / 1000);
+              this.options.onEvents?.([
+                makeEvent({
+                  kind: 'system',
+                  label: 'chaperone',
+                  text: `all LLM providers offline/cooling down — continuing deterministic lessons, reviews, drills & corpus learning (re-probing in ${waitSec}s)`
+                })
+              ]);
+            } else if (providerReady && announcedAllCoolingDown) {
+              announcedAllCoolingDown = false;
+            }
+          }
+
+          const usingRemoteCloud = shared !== undefined && shared.isActiveRemote();
+          const nowBeforeCycle = Date.now();
+          const cloudBudgetReady = !usingRemoteCloud || nowBeforeCycle - lastCloudLlmAt >= cloudIntervalMs;
+          const allowLlmThisCycle = providerReady && cloudBudgetReady;
+
+          const currentGraderName = grader?.name ?? null;
+          const needsGraderCheck =
+            grader !== null &&
+            allowLlmThisCycle &&
+            checkEvery > 0 &&
+            (this.stats.cycles % checkEvery === 0 || (currentGraderName !== null && currentGraderName !== lastCheckedGraderName));
+
+          if (needsGraderCheck) {
             const checked = await this.graderCheckStep(grader, controller.signal);
+            lastCheckedGraderName = grader.name;
+            if (usingRemoteCloud) lastCloudLlmAt = Date.now();
             if (checked.length > 0) this.options.onEvents?.(checked);
             if (controller.signal.aborted) break;
           }
@@ -296,13 +342,20 @@ export class TrainingLoop {
             const keep = 200;
             for (const cue of [...this.proposedCues].slice(0, this.proposedCues.size - keep)) this.proposedCues.delete(cue);
           }
+          const cycleAllowLlm =
+            providerReady && (!usingRemoteCloud || Date.now() - lastCloudLlmAt >= cloudIntervalMs);
           const cycle = await runAutonomousCycle(this.teacher, chaperone, grader, controller.signal, {
             wordsPerCycle: this.options.wordsPerCycle ?? 3,
             reviewsPerCycle: this.options.reviewsPerCycle ?? 2,
             drillCounts: this.drillCounts,
             proposedCues: this.proposedCues,
-            yieldSlice: () => this.yieldWithPriority()
+            yieldSlice: () => this.yieldWithPriority(),
+            allowLlm: cycleAllowLlm,
+            maxLlmCallsPerCycle: usingRemoteCloud ? 1 : Number.POSITIVE_INFINITY
           });
+          if (cycle.llmCalls > 0 && usingRemoteCloud) {
+            lastCloudLlmAt = Date.now();
+          }
           if (controller.signal.aborted) break;
           const at = Date.now();
           this.stats.cycles += 1;
@@ -336,7 +389,13 @@ export class TrainingLoop {
           }
           this.options.onCycle?.(this.statistics());
           if (this.options.researchTopics === true && !controller.signal.aborted) {
-            const researched = await this.researchTopicStep(chaperone, controller.signal);
+            const researchAllowLlm =
+              (shared === undefined ? !(provider instanceof NullChaperoneProvider) : shared.hasAvailableProvider()) &&
+              (!(shared?.isActiveRemote() ?? false) || Date.now() - lastCloudLlmAt >= cloudIntervalMs);
+            const researched = await this.researchTopicStep(chaperone, controller.signal, researchAllowLlm);
+            if (researchAllowLlm && researched !== null) {
+              lastCloudLlmAt = Date.now();
+            }
             if (researched !== null) {
               this.stats.phrasesTaught += researched.phrasesTaught;
               this.options.onEvents?.(researched.events);
@@ -523,7 +582,8 @@ export class TrainingLoop {
    */
   private async researchTopicStep(
     chaperone: Chaperone,
-    signal: AbortSignal
+    signal: AbortSignal,
+    allowLlm = true
   ): Promise<{ phrasesTaught: number; events: LearningEvent[] } | null> {
     try {
       const gaps = this.teacher.listGaps(); // string[] (unanswered utterances)
@@ -537,17 +597,40 @@ export class TrainingLoop {
       const localKnown = new Set<string>(gapTokens.filter((token) => this.teacher.knowsWord(token)));
       const knownTokens = gapTokens.filter((token) => localKnown.has(token));
       const topic = extractUnknownSubject(gap, localKnown) ?? knownTokens[knownTokens.length - 1] ?? gap;
+      const harvestEvents: LearningEvent[] = [];
+      if (this.options.corpusDir !== undefined && this.options.corpusDir.length > 0) {
+        const harvested = await harvestScienceTopic(this.teacher, topic, {
+          corpusDir: this.options.corpusDir,
+          allowNetwork: false,
+          maxPassages: 3
+        });
+        if (harvested.passagesMatched > 0) {
+          harvestEvents.push(
+            makeEvent({
+              kind: 'system',
+              label: 'research',
+              text: `citation harvest on "${topic}": ${harvested.edgesAccepted} edges, ${harvested.negationsAccepted} negations from ${harvested.citations.join(', ')}`
+            })
+          );
+        }
+      }
+      if (!allowLlm) {
+        return harvestEvents.length > 0 ? { phrasesTaught: 0, events: harvestEvents } : null;
+      }
       const existingCues = new Set(this.teacher.listConversationPairs().map((pair) => pair.cue));
       const run = await chaperone.researchTopic(topic, { signal, existingCues });
       if (run.error !== null) {
         return {
           phrasesTaught: 0,
-          events: [makeEvent({ kind: 'system', label: 'research', text: `research on "${topic}" failed: ${run.error}` })]
+          events: [
+            ...harvestEvents,
+            makeEvent({ kind: 'system', label: 'research', text: `research on "${topic}" failed: ${run.error}` })
+          ]
         };
       }
       const brief = run.brief;
       let phrasesTaught = 0;
-      const events: LearningEvent[] = [];
+      const events: LearningEvent[] = [...harvestEvents];
 
       if (brief.definitions.length > 0) {
         this.teacher.applyDefinitions(brief.definitions);

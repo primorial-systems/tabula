@@ -48,10 +48,10 @@ export const OBSERVER_OPTIONS = {
   primeCount: 256,
   gridSize: 512,
   memoryMode: 'compact' as const,
-  // The bank must hold the whole 20k deck PLUS conversations, creative
-  // answers, gaps, and beliefs without pruning a single word trace — the
-  // P11 W10 requirement (capacity raised to match the deck).
-  memoryCapacity: 50000,
+  // The bank must hold the 43k deck + grown STEM vocabulary PLUS conversations,
+  // creative answers, Track A 260+ materials / 66 CODATA constants / 45k+ STEM
+  // corpus traces, gaps, and beliefs without pruning reference metrology.
+  memoryCapacity: 110000,
   // SMF sketch width: 128 (P3 projection fix). The seeded signed random
   // projection replaces the `j mod 16` fold; 128 is the accuracy knee —
   // 99.8% top-1 at 20k vs the fold's 99.3%, at ~1.1 KB/trace with q8

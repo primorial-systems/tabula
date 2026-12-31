@@ -5,6 +5,7 @@ import { RulesPanel } from './components/RulesPanel';
 import { ModelStateBar } from './components/ModelStateBar';
 import ServerPanel, { RemoteVocabulary, RemoteSettings } from './components/ServerPanel';
 import { IntrospectView } from './components/IntrospectView';
+import { PaperReviewPanel } from './components/PaperReviewPanel';
 import { useChat } from './chat/useChat';
 import { VoiceService, spokenAnswer } from './speech/voice';
 import { loadVoiceSettings, saveVoiceSettings, type VoiceSettings } from './speech/voiceSettings';
@@ -20,10 +21,11 @@ import { useRemoteObserver } from './server/useRemoteObserver';
  * and the server URL.
  */
 
-type View = 'chat' | 'training' | 'vocabulary' | 'rules' | 'introspect' | 'settings';
+type View = 'chat' | 'review' | 'training' | 'vocabulary' | 'rules' | 'introspect' | 'settings';
 
 const NAV: ReadonlyArray<{ key: View; label: string; icon: string; hint: string }> = [
   { key: 'chat', label: 'Chat', icon: '◍', hint: 'Talk to the observer' },
+  { key: 'review', label: 'Paper Review', icon: '◈', hint: 'Audit a science paper for errors' },
   { key: 'training', label: 'Training', icon: '⁘', hint: 'Watch it learn, live' },
   { key: 'vocabulary', label: 'Vocabulary', icon: '≡', hint: 'What it knows' },
   { key: 'rules', label: 'Rules', icon: '⌬', hint: 'Its procedures' },
@@ -33,6 +35,7 @@ const NAV: ReadonlyArray<{ key: View; label: string; icon: string; hint: string 
 
 const VIEW_TITLE: Record<View, string> = {
   chat: 'Chat',
+  review: 'Scientific Paper Referee',
   training: 'Training',
   vocabulary: 'Vocabulary',
   rules: 'Rules',
@@ -339,6 +342,8 @@ export default function App() {
           />
         )}
 
+        {view === 'review' && <PaperReviewPanel client={remoteClient} ready={connected} />}
+
         {view === 'training' && (
           <ServerPanel
             client={remoteClient}
@@ -347,6 +352,7 @@ export default function App() {
             refresh={remote.refresh}
             training={remote.server?.training ?? null}
             trainingRunning={trainingRunning}
+            chaperoneStatus={remote.server?.chaperoneStatus ?? null}
             learningEvents={remote.learningEvents}
           />
         )}
@@ -365,6 +371,7 @@ export default function App() {
             status={remote.status}
             error={remote.error}
             refresh={remote.refresh}
+            chaperoneStatus={remote.server?.chaperoneStatus ?? null}
             voiceSettings={voiceSettings}
             onVoiceSettingsChange={(next) => {
               setVoiceSettingsState(next);

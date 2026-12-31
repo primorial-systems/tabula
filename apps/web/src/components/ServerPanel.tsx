@@ -23,6 +23,8 @@ export interface ServerPanelProps {
   /** The server's training loop stats (the ONLY trainer). */
   training: RemoteServerState['training'];
   trainingRunning: boolean;
+  /** Live teacher-LLM failover chain status (primary + free backup services). */
+  chaperoneStatus?: RemoteServerState['chaperoneStatus'] | null;
 }
 
 /**
@@ -62,7 +64,72 @@ function LearningLine({ event }: { event: RemoteLearningEvent }) {
   );
 }
 
-function ServerPanel({ client, status, error, learningEvents, refresh, training, trainingRunning }: ServerPanelProps) {
+function ChaperoneChainStatusCard({
+  chaperoneStatus,
+  client,
+  refresh
+}: {
+  chaperoneStatus?: RemoteServerState['chaperoneStatus'] | null;
+  client: RemoteClient;
+  refresh: () => Promise<void>;
+}) {
+  if (!chaperoneStatus) return null;
+  const { providers, activeProviderLabel, usingBackup, allCoolingDown, failovers } = chaperoneStatus;
+  return (
+    <div className="rounded-lg border border-slate-800/80 bg-slate-900/40 px-3 py-2.5 text-[11px]">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-medium uppercase tracking-[0.08em] text-slate-400">Teacher LLM Chain</span>
+        {providers.length === 0 ? (
+          <span className="text-amber-300">deterministic-only (no LLM configured)</span>
+        ) : allCoolingDown ? (
+          <span className="text-amber-300">all providers cooling down · deterministic learning active</span>
+        ) : (
+          <span className={usingBackup ? 'text-sky-300' : 'text-emerald-300'}>
+            active: {activeProviderLabel ?? 'ready'}
+            {usingBackup ? ' (backup failover)' : ' (primary)'}
+          </span>
+        )}
+        {failovers > 0 && <span className="text-slate-500">· {failovers} failover{failovers === 1 ? '' : 's'}</span>}
+        {providers.some((p) => p.status === 'cooldown') && (
+          <button
+            onClick={() => client.resetChaperoneCooldowns().then(() => refresh()).catch(() => {})}
+            className="ml-auto rounded bg-slate-800 px-2 py-0.5 text-[10px] font-medium text-slate-200 transition hover:bg-slate-700"
+          >
+            Re-probe providers
+          </button>
+        )}
+      </div>
+      {providers.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {providers.map((p, idx) => {
+            const dot =
+              p.status === 'healthy'
+                ? 'bg-emerald-400'
+                : p.status === 'cooldown'
+                  ? 'bg-amber-400'
+                  : 'bg-slate-500';
+            const secs = Math.ceil(p.cooldownRemainingMs / 1000);
+            return (
+              <span
+                key={p.id}
+                title={p.lastError ? `${p.endpointHost} — ${p.lastError}` : `${p.endpointHost} (${p.status})`}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-800 bg-slate-950/70 px-2 py-0.5 text-[10px] text-slate-300"
+              >
+                <span className={`h-1.5 w-1.5 rounded-full ${dot}`} />
+                <span className="text-slate-500">#{idx + 1}</span>
+                <span className="font-medium text-slate-200">{p.label}</span>
+                <span className="font-mono text-slate-400">{p.model}</span>
+                {p.status === 'cooldown' && <span className="text-amber-400">({secs}s)</span>}
+              </span>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ServerPanel({ client, status, error, learningEvents, refresh, training, trainingRunning, chaperoneStatus }: ServerPanelProps) {
   const [saving, setSaving] = useState(false);
   const [saveResult, setSaveResult] = useState('');
   const [actionError, setActionError] = useState<string | null>(null);
@@ -149,6 +216,7 @@ function ServerPanel({ client, status, error, learningEvents, refresh, training,
             <span className="text-slate-300">{training.drillsInduced}</span> rules induced
           </p>
         )}
+        <ChaperoneChainStatusCard chaperoneStatus={chaperoneStatus} client={client} refresh={refresh} />
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
@@ -310,6 +378,7 @@ export interface RemoteSettingsProps {
   status: 'idle' | 'loading' | 'ready' | 'error';
   error: string | null;
   refresh: () => Promise<void>;
+  chaperoneStatus?: RemoteServerState['chaperoneStatus'] | null;
   voiceSettings?: VoiceSettings;
   onVoiceSettingsChange?: (next: VoiceSettings) => void;
 }
@@ -323,6 +392,7 @@ export function RemoteSettings({
   status,
   error,
   refresh,
+  chaperoneStatus,
   voiceSettings,
   onVoiceSettingsChange
 }: RemoteSettingsProps) {
@@ -385,6 +455,7 @@ export function RemoteSettings({
           {status === 'ready' ? 'connected — the observer is learning on the server' : error ?? 'not connected — the app runs the observer in this browser instead'}
         </p>
       </div>
+      <ChaperoneChainStatusCard chaperoneStatus={chaperoneStatus} client={client} refresh={refresh} />
       <div className="space-y-2">
         <h3 className="text-[11px] font-medium uppercase tracking-[0.12em] text-slate-500">Trained model</h3>
         <button

@@ -570,7 +570,21 @@ export interface RetentionReport {
  * far below an absolute floor. Hence the SMF test only rejects traces near
  * ZERO (truly blank), and the amplitude ratio does the real classification.
  */
-function isStaleEncoding(data: { smf: number[]; amplitudes: number[] }): boolean {
+const STRUCTURED_OPERATOR_TRACE_KINDS = new Set<string>([
+  'taught-unit-scale',
+  'taught-magnitude',
+  'material-property',
+  'seen-quantity',
+  'taught-part-count',
+  'taught-procedure',
+  'taught-causal',
+  'taught-order'
+]);
+
+function isStaleEncoding(data: { smf: number[]; amplitudes: number[]; metadata?: Record<string, unknown> }): boolean {
+  const kind = typeof data.metadata?.kind === 'string' ? data.metadata.kind : '';
+  if (STRUCTURED_OPERATOR_TRACE_KINDS.has(kind)) return false;
+
   let smfNormSq = 0;
   for (const v of data.smf) {
     if (Number.isFinite(v)) smfNormSq += v * v;
