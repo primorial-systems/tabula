@@ -22,7 +22,7 @@ import { reduce } from '../rules/engine';
 import { natFromDecimal, natToDecimal } from '../rules/peano';
 import { tSym } from '../rules/terms';
 import type { RuleStore } from '../rules/types';
-import { rational, ratMul, sayRational, type Rational } from '../rules/rat';
+import { rational, ratMul, rationalFromDecimal, sayRational, type Rational } from '../rules/rat';
 import type { CompiledRule } from '../agent/support';
 import type { DeniedClaim } from '../chain';
 import { predicateVerb, type Negation, type Relation, type RelationPredicate } from '../relations';
@@ -61,6 +61,9 @@ import {
   type SeenQuantity,
   type TaughtMagnitude
 } from './magnitudes';
+import { parseMaterialsSelectionQuery, selectMaterials } from './materialsSelector';
+import { evaluateConstitutiveOrDimensionalPrompt } from './constitutiveSolver';
+import { evaluateCrossDomainAnalogyPrompt } from './conjAnalogy';
 
 export interface ScienceMemoryTrace {
   id: string;
@@ -75,17 +78,42 @@ export interface UnitRatioEdge {
   factor: Rational;
 }
 
-/** Exact rational from a finite JS number (integers and terminating decimals). */
-export function exactRationalFromNumber(value: number): Rational | null {
+/** Exact rational from a finite JS number or scientific-notation string. */
+export function exactRationalFromNumber(value: number | string): Rational | null {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    const pow10 = /^10\^([+-]?\d+)$/.exec(trimmed);
+    if (pow10 !== null) {
+      const exp = Number(pow10[1]);
+      if (Math.abs(exp) > 15 && Math.abs(exp) <= 24) {
+        return exp > 0 ? { numerator: 10 ** exp, denominator: 1 } : { numerator: 1, denominator: 10 ** (-exp) };
+      }
+      return rationalFromDecimal(`1e${pow10[1]}`);
+    }
+    const direct = rationalFromDecimal(trimmed);
+    if (direct !== null) return direct;
+    const num = Number(trimmed);
+    if (Number.isFinite(num) && num !== 0) {
+      return num >= 1 ? { numerator: Math.round(num), denominator: 1 } : { numerator: 1, denominator: Math.round(1 / num) };
+    }
+    return null;
+  }
   if (!Number.isFinite(value)) return null;
-  if (Number.isInteger(value)) return rational(value, 1);
-  const text = value.toFixed(6).replace(/0+$/, '').replace(/\.$/, '');
-  const dot = text.indexOf('.');
-  if (dot === -1) return rational(Number(text), 1);
-  const decimals = text.length - dot - 1;
-  const denom = 10 ** decimals;
-  const numer = Math.round(Number(text) * denom);
-  return rational(numer, denom);
+  if (Number.isInteger(value) && Number.isSafeInteger(value)) return rational(value, 1);
+  // Preserve small/large engineering prefix ratios (e.g. 1e-9 nm, 1e9 GPa, 1.602e-19 eV) via scientific notation.
+  const asStr = String(value);
+  const direct = rationalFromDecimal(asStr);
+  if (direct !== null) return direct;
+  const text = value.toPrecision(10);
+  const prec = rationalFromDecimal(text);
+  if (prec !== null) return prec;
+  if (value > 0 && value < 1e-12) {
+    return { numerator: 1, denominator: Math.round(1 / value) };
+  }
+  if (value > 1e15) {
+    return { numerator: Math.round(value), denominator: 1 };
+  }
+  return null;
 }
 
 /**
@@ -174,7 +202,7 @@ export function liveLearnedScales(
     const denVal = typeof meta.denominator === 'number' ? meta.denominator : 1;
     if (numVal !== null && denVal > 0) {
       addRatio(meta.fromUnit, meta.toUnit, rational(numVal, denVal));
-    } else if (typeof meta.factor === 'number') {
+    } else if (typeof meta.factor === 'number' || typeof meta.factor === 'string') {
       addRatio(meta.fromUnit, meta.toUnit, exactRationalFromNumber(meta.factor));
     }
   }
@@ -356,21 +384,21 @@ export function parseUnitScaleSentence(text: string): {
   if (/\?\s*$/.test(text.trim())) return null;
   const cleaned = text.trim().replace(/[.!]+$/, '').trim();
   const direct = cleaned.match(
-    /^(?:1|one|a|an)\s+([a-z][a-z\s^0-9/-]{0,28}?)\s+(?:is|equals|has|contains)\s+(\d+(?:\.\d+)?)\s+([a-z][a-z\s^0-9/-]{0,28})$/i
+    /^(?:1|one|a|an)\s+([a-z][a-z\s^0-9/*·()-]{0,32}?)\s+(?:is|equals|has|contains)\s+((?:\d+(?:\.\d+)?(?:e[+-]?\d+)?)|(?:10\^[+-]?\d+))\s+([a-z][a-z\s^0-9/*·()-]{0,32})$/i
   );
   if (direct !== null) {
     const from = unitFor(direct[1].trim());
-    const factor = exactRationalFromNumber(Number(direct[2]));
+    const factor = exactRationalFromNumber(direct[2].trim());
     const to = unitFor(direct[3].trim());
     if (from !== null && to !== null && factor !== null && factor.numerator > 0 && dimEqual(from.dimension, to.dimension) && from.name !== to.name) {
       return { fromUnit: from.name, toUnit: to.name, factor };
     }
   }
   const thereAre = cleaned.match(
-    /^there\s+are\s+(\d+(?:\.\d+)?)\s+([a-z][a-z\s^0-9/-]{0,28}?)\s+in\s+(?:1|one|a|an)\s+([a-z][a-z\s^0-9/-]{0,28})$/i
+    /^there\s+are\s+((?:\d+(?:\.\d+)?(?:e[+-]?\d+)?)|(?:10\^[+-]?\d+))\s+([a-z][a-z\s^0-9/*·()-]{0,32}?)\s+in\s+(?:1|one|a|an)\s+([a-z][a-z\s^0-9/*·()-]{0,32})$/i
   );
   if (thereAre !== null) {
-    const factor = exactRationalFromNumber(Number(thereAre[1]));
+    const factor = exactRationalFromNumber(thereAre[1].trim());
     const to = unitFor(thereAre[2].trim());
     const from = unitFor(thereAre[3].trim());
     if (from !== null && to !== null && factor !== null && factor.numerator > 0 && dimEqual(from.dimension, to.dimension) && from.name !== to.name) {
@@ -435,6 +463,20 @@ export type ScienceChatOutcome =
       traceIds: string[];
       ruleIds: string[];
       compiledDrills: Array<{ concept: string; drill: string }>;
+    }
+  | {
+      kind: 'materials-selection';
+      objectiveLabel: string;
+      response: string;
+      traceIds: string[];
+      edges: Array<{ subject: string; predicate: RelationPredicate; object: string }>;
+    }
+  | {
+      kind: 'constitutive-solve';
+      lawId: string;
+      response: string;
+      traceIds: string[];
+      edges: Array<{ subject: string; predicate: RelationPredicate; object: string }>;
     }
   | {
       kind: 'ask';
@@ -544,6 +586,21 @@ export function evaluateSciencePrompt(
 ): ScienceChatOutcome | null {
   const cleaned = utterance.trim().replace(/[?.!]+$/, '').trim();
   if (cleaned.length === 0) return null;
+
+  // 0. CROSS-DOMAIN CONSTITUTIVE ANALOGY (`conj.analogy`, Phase S4-A):
+  const crossAnalogy = evaluateCrossDomainAnalogyPrompt(utterance, {
+    relations: context.relations,
+    denied: context.denied
+  });
+  if (crossAnalogy !== null) {
+    return {
+      kind: 'conjecture',
+      response: crossAnalogy.response,
+      conjecture: crossAnalogy.conjecture,
+      edges: crossAnalogy.edges,
+      operatorId: 'conj.analogy'
+    };
+  }
 
   // 1. DIMENSIONAL CONJECTURE (`conj.dim` + `check.units`):
   //    "what could period depend on given length, mass, and gravity?"
@@ -1107,10 +1164,64 @@ export function evaluateSciencePrompt(
     }
   }
 
+  // 5b. ASHBY PARETO MATERIALS & TRADEOFF SELECTION (Phase S3-B):
+  const matQuery = parseMaterialsSelectionQuery(utterance);
+  if (matQuery !== null) {
+    const selected = selectMaterials(matQuery, {
+      traces: context.traces,
+      relations: context.relations,
+      negations: context.negations,
+      scales: context.scales
+    });
+    if (selected.ranked.length === 0) {
+      return {
+        kind: 'ask',
+        response: selected.response
+      };
+    }
+    return {
+      kind: 'materials-selection',
+      objectiveLabel: matQuery.objectiveLabel,
+      response: selected.response,
+      traceIds: selected.citedTraceIds,
+      edges: selected.citedEdges
+    };
+  }
+
+  // 5c. CONSTITUTIVE ENGINEERING, Π-GROUPS & INHOMOGENEOUS DIMENSIONAL REFUSALS (Phase S3-A):
+  const constitutive = evaluateConstitutiveOrDimensionalPrompt(utterance, {
+    relations: context.relations,
+    denied: context.denied,
+    scales: context.scales,
+    traces: context.traces
+  });
+  if (constitutive !== null) {
+    if (constitutive.kind === 'dimensional-refusal') {
+      return {
+        kind: 'ask',
+        response: constitutive.response
+      };
+    }
+    if (constitutive.traceIds.length > 0 || constitutive.edges.length > 0) {
+      return {
+        kind: 'constitutive-solve',
+        lawId: constitutive.lawId,
+        response: constitutive.response,
+        traceIds: constitutive.traceIds,
+        edges: constitutive.edges
+      };
+    }
+  }
+
   return null;
 }
 
 function formatExactRationalOrTerminatingDecimal(r: Rational): string {
+  if (!Number.isSafeInteger(r.numerator) || !Number.isSafeInteger(r.denominator)) {
+    const val = r.numerator / r.denominator;
+    if (!Number.isFinite(val)) return sayRational(r);
+    return String(Number(val.toPrecision(10)));
+  }
   if (r.denominator === 1) return String(r.numerator);
   let remDen = r.denominator;
   let pow2 = 0;

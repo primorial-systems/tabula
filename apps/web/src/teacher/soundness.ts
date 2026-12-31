@@ -46,7 +46,7 @@
 import type { ChatAnswer } from './agent/support';
 import type { Relation, Negation } from './relations';
 import { speechActOf } from './speechAct';
-import { deniedFromNegations, inheritsEdge, isATypeOf } from './chain';
+import { ancestors, deniedFromNegations, inheritsEdge, isATypeOf } from './chain';
 import { isSuppressedReverseIsA } from './hasseLattice';
 import { HOLO_YES_WEAK } from './operators';
 
@@ -117,7 +117,22 @@ function edgeHeld(store: SoundnessStore, subject: string, predicate: string, obj
 }
 
 function negationHeld(store: SoundnessStore, subject: string, predicate: string, object: string): boolean {
-  return store.negations().some((n) => n.subject === subject && n.predicate === predicate && n.object === object);
+  const negs = store.negations();
+  if (negs.some((n) => n.subject === subject && n.predicate === predicate && n.object === object)) {
+    return true;
+  }
+  if (predicate === 'is-a') {
+    const relations = store.relations();
+    const denied = deniedFromNegations(negs);
+    if (!isATypeOf(relations, subject, object, denied)) {
+      for (const anc of ancestors(relations, subject, denied)) {
+        if (anc !== subject && negs.some((n) => n.subject === anc && n.predicate === 'is-a' && n.object === object)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 /** Every cited edge exists (as an edge, an inherited edge, or a negation). */
@@ -283,6 +298,8 @@ function auditOperator(answer: Extract<ChatAnswer, { mode: 'operator' }>, store:
         op.drill === 'taught-magnitude' ||
         op.drill === 'unit-scale' ||
         op.drill === 'science-magnitude' ||
+        op.drill === 'science-materials' ||
+        op.drill === 'science-constitutive' ||
         op.drill === 'taught-part-count' ||
         op.drill === 'taught-procedure' ||
         op.drill === 'taught-causal' ||
@@ -291,7 +308,7 @@ function auditOperator(answer: Extract<ChatAnswer, { mode: 'operator' }>, store:
         const ids = answer.provenance.traceIds;
         if (
           ids.length === 0 &&
-          (op.drill === 'taught-part-count' || op.drill === 'taught-causal') &&
+          (op.drill === 'taught-part-count' || op.drill === 'taught-causal' || op.drill === 'science-constitutive') &&
           answer.provenance.edges.length > 0
         ) {
           const cited = citedEdgesHeld(store, answer.provenance.edges);

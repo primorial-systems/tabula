@@ -3,6 +3,7 @@ import type { Relation } from '../relations';
 import { ARITHMETIC_CONCEPTS } from './arithmetic';
 import { MEASUREMENT_CONCEPTS } from './measurement';
 import { SCIENCE_CONCEPTS } from './science';
+import { MATERIALS_CONCEPTS } from './materials';
 import { GEOMETRY_CONCEPTS } from './geometry';
 import { LOGIC_CONCEPTS } from './logic';
 import { GRAMMAR_CONCEPTS } from './grammar';
@@ -15,6 +16,7 @@ export * from './verify';
 export { ARITHMETIC_CONCEPTS } from './arithmetic';
 export { MEASUREMENT_CONCEPTS } from './measurement';
 export { SCIENCE_CONCEPTS } from './science';
+export { MATERIALS_CONCEPTS } from './materials';
 export { GEOMETRY_CONCEPTS } from './geometry';
 export { LOGIC_CONCEPTS } from './logic';
 export { GRAMMAR_CONCEPTS } from './grammar';
@@ -31,6 +33,7 @@ export const AUTHORED_CONCEPTS: readonly TechnicalConcept[] = [
   ...ARITHMETIC_CONCEPTS,
   ...MEASUREMENT_CONCEPTS,
   ...SCIENCE_CONCEPTS,
+  ...MATERIALS_CONCEPTS,
   ...GEOMETRY_CONCEPTS,
   ...LOGIC_CONCEPTS,
   ...GRAMMAR_CONCEPTS

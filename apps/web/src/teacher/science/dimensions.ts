@@ -211,6 +211,39 @@ const DENSITY = dimension({ length: -3, mass: 1 });
 const CHARGE = dimension({ time: 1, current: 1 });
 const VOLTAGE = dimension({ length: 2, mass: 1, time: -3, current: -1 });
 const RESISTANCE = dimension({ length: 2, mass: 1, time: -3, current: -2 });
+const STIFFNESS = dimension({ mass: 1, time: -2 });
+const MOMENTUM = dimension({ length: 1, mass: 1, time: -1 });
+const DYNAMIC_VISCOSITY = dimension({ length: -1, mass: 1, time: -1 });
+const DIFFUSIVITY = dimension({ length: 2, time: -1 });
+const HEAT_CAPACITY = dimension({ length: 2, mass: 1, time: -2, temperature: -1 });
+const SPECIFIC_HEAT = dimension({ length: 2, time: -2, temperature: -1 });
+const MOLAR_HEAT = dimension({ length: 2, mass: 1, time: -2, temperature: -1, amount: -1 });
+const THERMAL_CONDUCTIVITY = dimension({ length: 1, mass: 1, time: -3, temperature: -1 });
+const HEAT_FLUX = dimension({ mass: 1, time: -3 });
+const HEAT_TRANSFER_COEFF = dimension({ mass: 1, time: -3, temperature: -1 });
+const THERMAL_EXPANSION = dimension({ temperature: -1 });
+const CAPACITANCE = dimension({ length: -2, mass: -1, time: 4, current: 2 });
+const INDUCTANCE = dimension({ length: 2, mass: 1, time: -2, current: -2 });
+const MAGNETIC_FLUX_DENSITY = dimension({ mass: 1, time: -2, current: -1 });
+const MAGNETIC_FLUX = dimension({ length: 2, mass: 1, time: -2, current: -1 });
+const RESISTIVITY = dimension({ length: 3, mass: 1, time: -3, current: -2 });
+const CONDUCTANCE = dimension({ length: -2, mass: -1, time: 3, current: 2 });
+const ELECTRICAL_CONDUCTIVITY = dimension({ length: -3, mass: -1, time: 3, current: 2 });
+const PERMITTIVITY = dimension({ length: -3, mass: -1, time: 4, current: 2 });
+const PERMEABILITY = dimension({ length: 1, mass: 1, time: -2, current: -2 });
+const ELECTRIC_FIELD = dimension({ length: 1, mass: 1, time: -3, current: -1 });
+const ACOUSTIC_IMPEDANCE = dimension({ length: -2, mass: 1, time: -1 });
+const VOLUMETRIC_FLOW = dimension({ length: 3, time: -1 });
+const MASS_FLOW = dimension({ mass: 1, time: -1 });
+const MOLAR_CONCENTRATION = dimension({ length: -3, amount: 1 });
+const FRACTURE_TOUGHNESS = dimension({ length: rational(-1, 2), mass: 1, time: -2 });
+const MAGNETIC_FIELD_STRENGTH = dimension({ length: -1, current: 1 });
+const MOLAR_MASS = dimension({ mass: 1, amount: -1 });
+const WAVENUMBER = dimension({ length: -1 });
+const ACTION = dimension({ length: 2, mass: 1, time: -1 });
+const GRAVITATIONAL_CONST_DIM = dimension({ length: 3, mass: -1, time: -2 });
+const STEFAN_BOLTZMANN_DIM = dimension({ mass: 1, time: -3, temperature: -4 });
+const MOLAR_CHARGE = dimension({ time: 1, current: 1, amount: -1 });
 
 /** A unit that IS the base combination: its scale is 1 by definition. */
 const base = (name: string, dim: Dimension, aliases: readonly string[] = []): Unit => ({
@@ -237,15 +270,25 @@ const derived = (name: string, dim: Dimension, aliases: readonly string[] = []):
  * beats a large set that carries names.
  */
 export const UNITS: readonly Unit[] = [
+  // dimensionless & ratios
+  base('dimensionless', DIMENSIONLESS, ['rad', 'radian', 'steradian', 'sr']),
+  derived('percent', DIMENSIONLESS, ['%']),
+  derived('parts per million', DIMENSIONLESS, ['ppm']),
   // length
   base('meter', L, ['metre', 'm']),
   derived('kilometer', L, ['kilometre', 'km']),
   derived('centimeter', L, ['centimetre', 'cm']),
   derived('millimeter', L, ['millimetre', 'mm']),
+  derived('micrometer', L, ['micrometre', 'um', 'μm', 'micron']),
+  derived('nanometer', L, ['nanometre', 'nm']),
+  derived('angstrom', L, ['å']),
+  derived('picometer', L, ['picometre', 'pm']),
   derived('inch', L, ['in']),
   derived('foot', L, ['feet', 'ft']),
   derived('yard', L, ['yd']),
   derived('mile', L, ['mi']),
+  base('inverse meter', WAVENUMBER, ['inverse metre', 'per meter', '1/m', 'm^-1']),
+  derived('inverse centimeter', WAVENUMBER, ['inverse centimetre', 'cm^-1', '1/cm']),
   // mass — the base is the KILOgram, which is why the gram is derived
   base('kilogram', M, ['kilogramme', 'kg']),
   derived('gram', M, ['gramme', 'g']),
@@ -255,6 +298,11 @@ export const UNITS: readonly Unit[] = [
   derived('ounce', M, ['oz']),
   // time
   base('second', T, ['sec', 's']),
+  derived('millisecond', T, ['ms']),
+  derived('microsecond', T, ['μs', 'µs']),
+  derived('nanosecond', T, ['ns']),
+  derived('picosecond', T, ['ps']),
+  derived('femtosecond', T, ['fs']),
   derived('minute', T, ['min']),
   derived('hour', T, ['hr', 'h']),
   derived('day', T, []),
@@ -263,9 +311,11 @@ export const UNITS: readonly Unit[] = [
   // area and volume
   base('square meter', AREA, ['square metre', 'm^2', 'm2']),
   derived('square centimeter', AREA, ['square centimetre', 'cm^2', 'cm2']),
+  derived('square millimeter', AREA, ['square millimetre', 'mm^2', 'mm2']),
   derived('hectare', AREA, ['ha']),
   derived('acre', AREA, []),
   base('cubic meter', VOLUME, ['cubic metre', 'm^3', 'm3']),
+  derived('cubic centimeter', VOLUME, ['cubic centimetre', 'cm^3', 'cm3', 'cc']),
   derived('liter', VOLUME, ['litre', 'l']),
   derived('milliliter', VOLUME, ['millilitre', 'ml']),
   // motion
@@ -275,23 +325,91 @@ export const UNITS: readonly Unit[] = [
   base('meter per second squared', ACCELERATION, ['m/s^2', 'm/s2']),
   // the rest of the mechanical family — all SI, all scale 1 by definition
   base('newton', FORCE, ['n']),
+  derived('kilonewton', FORCE, ['kn']),
+  base('newton meter', ENERGY, ['newton metre', 'n*m', 'n·m']),
+  base('newton per meter', STIFFNESS, ['newton per metre', 'n/m']),
+  base('kilogram meter per second', MOMENTUM, ['kg*m/s', 'kg·m/s']),
   base('joule', ENERGY, ['j']),
   derived('kilojoule', ENERGY, ['kj']),
+  derived('megajoule', ENERGY, ['mj']),
+  derived('gigajoule', ENERGY, ['gj']),
   derived('calorie', ENERGY, ['cal']),
+  derived('electronvolt', ENERGY, ['ev', 'electron volt']),
+  derived('kiloelectronvolt', ENERGY, ['kev']),
+  derived('megaelectronvolt', ENERGY, ['mev']),
+  base('joule second', ACTION, ['j*s', 'j·s']),
   base('watt', POWER, ['w']),
+  derived('milliwatt', POWER, []),
   derived('kilowatt', POWER, ['kw']),
+  derived('megawatt', POWER, ['mw']),
   base('pascal', PRESSURE, ['pa']),
   derived('kilopascal', PRESSURE, ['kpa']),
+  derived('megapascal', PRESSURE, ['mpa']),
+  derived('gigapascal', PRESSURE, ['gpa']),
+  derived('terapascal', PRESSURE, ['tpa']),
+  derived('bar', PRESSURE, []),
+  derived('atmosphere', PRESSURE, ['atm']),
+  base('pascal root meter', FRACTURE_TOUGHNESS, ['pascal root metre', 'pa*m^0.5', 'pa·m^0.5', 'pa*sqrt(m)']),
+  derived('megapascal root meter', FRACTURE_TOUGHNESS, ['megapascal root metre', 'mpa*m^0.5', 'mpa·m^0.5', 'mpa*sqrt(m)']),
+  base('pascal second', DYNAMIC_VISCOSITY, ['pa*s', 'pa·s']),
+  derived('millipascal second', DYNAMIC_VISCOSITY, ['mpa*s', 'mpa·s', 'centipoise', 'cp']),
+  base('square meter per second', DIFFUSIVITY, ['square metre per second', 'm^2/s', 'm2/s']),
+  base('pascal second per meter', ACOUSTIC_IMPEDANCE, ['pascal second per metre', 'pa*s/m', 'pa·s/m', 'rayl']),
+  base('cubic meter per second', VOLUMETRIC_FLOW, ['cubic metre per second', 'm^3/s', 'm3/s']),
+  base('kilogram per second', MASS_FLOW, ['kg/s']),
+  base('cubic meter per kilogram second squared', GRAVITATIONAL_CONST_DIM, ['m^3/(kg*s^2)', 'm^3/(kg·s^2)', 'n*m^2/kg^2']),
   base('hertz', FREQUENCY, ['hz']),
+  derived('kilohertz', FREQUENCY, ['khz']),
+  derived('megahertz', FREQUENCY, ['mhz']),
+  derived('gigahertz', FREQUENCY, ['ghz']),
+  derived('terahertz', FREQUENCY, ['thz']),
+  base('radian per second', FREQUENCY, ['rad/s']),
   base('kilogram per cubic meter', DENSITY, ['kg/m^3', 'kg/m3']),
-  // electricity
+  // thermal transport & thermodynamics
+  base('joule per kelvin', HEAT_CAPACITY, ['j/k']),
+  base('joule per kilogram kelvin', SPECIFIC_HEAT, ['j/(kg*k)', 'j/(kg·k)', 'j/kg/k']),
+  base('joule per mole kelvin', MOLAR_HEAT, ['j/(mol*k)', 'j/(mol·k)', 'j/mol/k']),
+  base('watt per meter kelvin', THERMAL_CONDUCTIVITY, ['watt per metre kelvin', 'w/(m*k)', 'w/(m·k)', 'w/m/k']),
+  base('watt per square meter', HEAT_FLUX, ['watt per square metre', 'w/m^2', 'w/m2']),
+  base('watt per square meter kelvin', HEAT_TRANSFER_COEFF, ['watt per square metre kelvin', 'w/(m^2*k)', 'w/(m^2·k)', 'w/m2/k']),
+  base('watt per square meter kelvin to the fourth', STEFAN_BOLTZMANN_DIM, ['w/(m^2*k^4)', 'w/(m^2·k^4)', 'w/m2/k4']),
+  base('inverse kelvin', THERMAL_EXPANSION, ['per kelvin', '1/k', 'k^-1']),
+  // electricity & electromagnetism
   base('ampere', dimension({ current: 1 }), ['amp', 'a']),
+  derived('milliampere', dimension({ current: 1 }), ['milliamp', 'ma']),
+  derived('microampere', dimension({ current: 1 }), ['microamp', 'ua', 'μa']),
+  derived('nanoampere', dimension({ current: 1 }), ['nanoamp', 'na']),
+  base('ampere per meter', MAGNETIC_FIELD_STRENGTH, ['ampere per metre', 'a/m']),
   base('coulomb', CHARGE, ['c']),
+  base('coulomb per mole', MOLAR_CHARGE, ['c/mol']),
   base('volt', VOLTAGE, ['v']),
+  derived('millivolt', VOLTAGE, ['mv']),
+  derived('kilovolt', VOLTAGE, ['kv']),
+  base('volt per meter', ELECTRIC_FIELD, ['volt per metre', 'v/m']),
   base('ohm', RESISTANCE, []),
-  // the remaining bases
+  derived('kilohm', RESISTANCE, ['kiloohm', 'kohm']),
+  derived('megaohm', RESISTANCE, ['megohm']),
+  base('ohm meter', RESISTIVITY, ['ohm metre', 'ohm*m', 'ohm·m']),
+  base('siemens', CONDUCTANCE, []),
+  base('siemens per meter', ELECTRICAL_CONDUCTIVITY, ['siemens per metre', 's/m']),
+  base('farad', CAPACITANCE, ['f']),
+  derived('microfarad', CAPACITANCE, ['uf', 'μf']),
+  derived('nanofarad', CAPACITANCE, ['nf']),
+  derived('picofarad', CAPACITANCE, ['pf']),
+  base('farad per meter', PERMITTIVITY, ['farad per metre', 'f/m']),
+  base('henry', INDUCTANCE, ['henries']),
+  derived('millihenry', INDUCTANCE, ['mh', 'millihenries']),
+  derived('microhenry', INDUCTANCE, ['μh', 'µh', 'microhenries']),
+  base('henry per meter', PERMEABILITY, ['henry per metre', 'h/m']),
+  base('tesla', MAGNETIC_FLUX_DENSITY, []),
+  derived('millitesla', MAGNETIC_FLUX_DENSITY, ['mt']),
+  base('weber', MAGNETIC_FLUX, ['wb']),
+  // the remaining bases & molar concentration
   base('kelvin', dimension({ temperature: 1 }), ['k']),
-  base('mole', dimension({ amount: 1 }), ['mol'])
+  base('mole', dimension({ amount: 1 }), ['mol']),
+  base('kilogram per mole', MOLAR_MASS, ['kg/mol']),
+  derived('gram per mole', MOLAR_MASS, ['g/mol']),
+  base('mole per cubic meter', MOLAR_CONCENTRATION, ['mol/m^3', 'mol/m3'])
 ];
 
 /** Every spelling that names a unit, built once. */
@@ -310,6 +428,10 @@ export function unitFor(text: string): Unit | null {
   if (word.length === 0) return null;
   const direct = BY_NAME.get(word);
   if (direct !== undefined) return direct;
+  if (word.endsWith('ies') && word.length > 4) {
+    const singular = BY_NAME.get(`${word.slice(0, -3)}y`);
+    if (singular !== undefined) return singular;
+  }
   if (word.endsWith('es')) {
     const singular = BY_NAME.get(word.slice(0, -2));
     if (singular !== undefined) return singular;
@@ -319,7 +441,7 @@ export function unitFor(text: string): Unit | null {
     if (singular !== undefined) return singular;
   }
   if (word.includes(' per ')) {
-    const normalized = word.replace(/^([a-z]+?)s\s+per\s+/, '$1 per ');
+    const normalized = word.replace(/s(\s+per\s+)/, '$1').replace(/\b(meter|metre|second|kelvin|mole|pascal|watt|joule|newton|ampere|volt|ohm|farad|henry|siemens)s\b/g, '$1');
     const compound = BY_NAME.get(normalized);
     if (compound !== undefined) return compound;
   }

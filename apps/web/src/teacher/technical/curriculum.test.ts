@@ -9,6 +9,7 @@ import {
   ARITHMETIC_CONCEPTS,
   MEASUREMENT_CONCEPTS,
   SCIENCE_CONCEPTS,
+  MATERIALS_CONCEPTS,
   GEOMETRY_CONCEPTS,
   LOGIC_CONCEPTS,
   GRAMMAR_CONCEPTS,
@@ -40,10 +41,12 @@ describe('the technical curriculum is well formed', () => {
     expect(ARITHMETIC_CONCEPTS.length).toBeGreaterThan(70);
     expect(MEASUREMENT_CONCEPTS.length).toBeGreaterThan(55);
     expect(SCIENCE_CONCEPTS.length).toBeGreaterThan(200);
+    expect(MATERIALS_CONCEPTS.length).toBeGreaterThan(60);
     expect(TECHNICAL_CONCEPTS.length).toBe(
       ARITHMETIC_CONCEPTS.length +
         MEASUREMENT_CONCEPTS.length +
         SCIENCE_CONCEPTS.length +
+        MATERIALS_CONCEPTS.length +
         GEOMETRY_CONCEPTS.length +
         LOGIC_CONCEPTS.length +
         GRAMMAR_CONCEPTS.length

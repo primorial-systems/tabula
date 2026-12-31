@@ -58,3 +58,64 @@ export function domainDecks(cap = 2000): Record<DomainName, DeckWord[]> {
   }
   return decks;
 }
+
+export type StemDomainName = 'mechanics' | 'thermodynamics' | 'electromagnetism' | 'materials';
+
+export const STEM_DOMAIN_ANCHORS: Record<StemDomainName, readonly string[]> = {
+  mechanics: [
+    'force', 'mass', 'motion', 'velocity', 'acceleration', 'momentum', 'torque', 'stress', 'strain',
+    'elastic', 'beam', 'deflection', 'stiffness', 'pressure', 'pascal', 'newton', 'viscosity',
+    'reynolds', 'mach', 'laminar', 'turbulent', 'wave', 'acoustic', 'sound', 'gravity', 'oscillation'
+  ],
+  thermodynamics: [
+    'heat', 'temperature', 'kelvin', 'thermal', 'entropy', 'energy', 'joule', 'watt', 'conduction',
+    'convection', 'radiation', 'fourier', 'biot', 'prandtl', 'diffusivity', 'expansion', 'phase',
+    'melting', 'boiling', 'gas', 'specific heat', 'equilibrium', 'cryogenic'
+  ],
+  electromagnetism: [
+    'electric', 'charge', 'current', 'ampere', 'voltage', 'volt', 'resistance', 'ohm', 'resistivity',
+    'conductivity', 'siemens', 'capacitance', 'farad', 'inductance', 'henry', 'magnetic', 'tesla',
+    'weber', 'dielectric', 'permittivity', 'permeability', 'photon', 'electromagnetic', 'bandgap', 'semiconductor'
+  ],
+  materials: [
+    'crystal', 'lattice', 'amorphous', 'grain', 'dislocation', 'alloy', 'steel', 'aluminum', 'titanium',
+    'copper', 'tungsten', 'ceramic', 'carbide', 'nitride', 'alumina', 'silica', 'glass', 'polymer',
+    'composite', 'yield', 'fracture', 'toughness', 'hardness', 'fatigue', 'creep', 'corrosion', 'piezoelectric'
+  ]
+};
+
+const STEM_ANCHOR_RE: Record<StemDomainName, RegExp> = {
+  mechanics: new RegExp(`\\b(${STEM_DOMAIN_ANCHORS.mechanics.join('|')})\\b`, 'i'),
+  thermodynamics: new RegExp(`\\b(${STEM_DOMAIN_ANCHORS.thermodynamics.join('|')})\\b`, 'i'),
+  electromagnetism: new RegExp(`\\b(${STEM_DOMAIN_ANCHORS.electromagnetism.join('|')})\\b`, 'i'),
+  materials: new RegExp(`\\b(${STEM_DOMAIN_ANCHORS.materials.join('|')})\\b`, 'i')
+};
+
+/** Specialist Physics, Continuum/Thermal/EM & Materials Science council shard decks. */
+export function stemDomainDecks(cap = 2500): Record<StemDomainName, DeckWord[]> {
+  const decks: Record<StemDomainName, DeckWord[]> = {
+    mechanics: [],
+    thermodynamics: [],
+    electromagnetism: [],
+    materials: []
+  };
+  const counts: Record<StemDomainName, number> = {
+    mechanics: 0,
+    thermodynamics: 0,
+    electromagnetism: 0,
+    materials: 0
+  };
+  // Walk technical concepts (appended tail of ACTIVE_DECK) first so every specialist shard holds its full STEM vocabulary, then backfill base English anchors.
+  const ordered = [...ACTIVE_DECK].reverse();
+  for (const entry of ordered) {
+    const definition = entry.definition.toLowerCase();
+    for (const domain of Object.keys(STEM_ANCHOR_RE) as StemDomainName[]) {
+      if (counts[domain] >= cap) continue;
+      if (STEM_ANCHOR_RE[domain].test(definition) || STEM_ANCHOR_RE[domain].test(entry.word)) {
+        decks[domain].push(entry);
+        counts[domain] += 1;
+      }
+    }
+  }
+  return decks;
+}

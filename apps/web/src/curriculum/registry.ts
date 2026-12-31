@@ -32,7 +32,10 @@ import { join, resolve } from 'node:path';
 import type { TeacherAgent } from '../teacher/TeacherAgent';
 import { conceptNetToRelations, parseConceptNetJsonl, type ConceptNetRow } from './conceptnet';
 import { checkProblem, parseProblemRow } from './problems';
-import { WORD_SHAPE, type CurriculumKind, type CurriculumSource } from './types';
+import { checkScienceProblem, parseScienceProblemRow } from './scienceProblems';
+import { parseExperimentRow, runExperimentDrillOnTeacher } from './experiments';
+import { isValidStemNode, parseScienceRelationsJsonl, scienceRowsToBatch } from './scienceOntology';
+import { STEM_TERM_SHAPE, WORD_SHAPE, type CurriculumKind, type CurriculumSource } from './types';
 
 /** The files the registry recognizes in a corpus directory. */
 export const KNOWN_SOURCES: ReadonlyArray<Omit<CurriculumSource, 'path'> & { file: string }> = [
@@ -70,6 +73,41 @@ export const KNOWN_SOURCES: ReadonlyArray<Omit<CurriculumSource, 'path'> & { fil
     kind: 'problems',
     license: 'see the fetch CLI that produced it (SVAMP: MIT; ASDiv: CC BY-NC 4.0)',
     description: 'arithmetic word problems with a checkable numeric answer, graded without an LLM'
+  },
+  {
+    file: 'science-definitions.jsonl',
+    id: 'science-definitions',
+    kind: 'definitions',
+    license: 'NIST / CODATA / QUDT (CC BY 4.0) & OpenStax University Physics / Materials Glossaries (CC BY 4.0)',
+    description: 'physics, continuum mechanics, thermal, electromagnetic, acoustic & materials headword definitions'
+  },
+  {
+    file: 'science-relations.jsonl',
+    id: 'science-relations',
+    kind: 'science-relations',
+    license: 'NIST / CODATA / QUDT (CC BY 4.0), Wikidata STEM (CC0), & OpenStax Physics/Materials (CC BY 4.0)',
+    description: 'typed STEM ontology edges, measured-in metrology, unit scales, quantitative material properties & negations'
+  },
+  {
+    file: 'science-passages.jsonl',
+    id: 'science-passages',
+    kind: 'passages',
+    license: 'OpenStax University Physics / Materials Summaries (CC BY 4.0) & arXiv API public abstracts',
+    description: 'declarative STEM prose with multi-word entities, quantitative property bounds, and validity regimes'
+  },
+  {
+    file: 'science-problems.jsonl',
+    id: 'science-problems',
+    kind: 'science-problems',
+    license: 'Primorial Systems Open-Core STEM Practice Suite (Apache-2.0)',
+    description: 'wrapping constitutive physics, dimensional-homogeneity trap, Π-group, and Ashby materials design exercises'
+  },
+  {
+    file: 'experiments.jsonl',
+    id: 'experiments',
+    kind: 'experiments',
+    license: 'Primorial Systems Open-Core Experimental Discovery Suite (Apache-2.0)',
+    description: 'wrapping multi-regime physics/materials measurement tables with regime breakdown & Popperian noise controls'
   }
 ];
 
@@ -77,7 +115,11 @@ export const KNOWN_SOURCES: ReadonlyArray<Omit<CurriculumSource, 'path'> & { fil
  * The kinds whose rows are EXERCISES rather than knowledge: attempting one
  * stores nothing, so the source is never used up and its cursor wraps.
  */
-export const PRACTICE_KINDS: ReadonlySet<CurriculumKind> = new Set<CurriculumKind>(['problems']);
+export const PRACTICE_KINDS: ReadonlySet<CurriculumKind> = new Set<CurriculumKind>([
+  'problems',
+  'science-problems',
+  'experiments'
+]);
 
 /**
  * Practice costs an answer per row (the whole chat dispatch: ≈40–120 ms
@@ -197,15 +239,20 @@ export class CurriculumFeeder {
     return this.vocabulary;
   }
 
+  private deckStemVocabulary(): Set<string> {
+    const words = this.teacher.listWords();
+    return new Set(words.map((entry) => entry.word.word.toLowerCase()).filter((word) => STEM_TERM_SHAPE.test(word)));
+  }
+
   /** Words this feed may add to the deck (see growth cap in `feed`). */
-  private grow(words: Iterable<string>, vocabulary: Set<string>, cap: number): number {
+  private grow(words: Iterable<string>, vocabulary: Set<string>, cap: number, allowMultiWord = false): number {
     const toGrow: string[] = [];
     for (const word of words) {
       if (toGrow.length >= cap) break;
       if (!vocabulary.has(word)) toGrow.push(word);
     }
     if (toGrow.length === 0) return 0;
-    const growth = this.teacher.growVocabulary(toGrow);
+    const growth = this.teacher.growVocabulary(toGrow, allowMultiWord ? { allowMultiWord: true } : undefined);
     for (const entry of growth.added) {
       vocabulary.add(entry.word);
       this.vocabularyAt += 1;
@@ -291,7 +338,36 @@ export class CurriculumFeeder {
         report.negations = took.negations;
         break;
       }
+      case 'science-relations': {
+        const rows = parseScienceRelationsJsonl(slice.join('\n'));
+        const vocabulary = this.deckStemVocabulary();
+        const toGrow = new Set<string>();
+        for (const row of rows) {
+          if (isValidStemNode(row.subject, row.predicate, false) && !vocabulary.has(row.subject)) {
+            toGrow.add(row.subject);
+          }
+          if (row.predicate !== 'measured-in' && isValidStemNode(row.object, row.predicate, true) && !vocabulary.has(row.object)) {
+            toGrow.add(row.object);
+          }
+        }
+        report.grown = this.grow(toGrow, vocabulary, Math.max(GROWTH_PER_FEED, slice.length * 2), true);
+        const batch = scienceRowsToBatch(rows, vocabulary);
+        report.skipped = batch.skipped;
+        const dedupeIndex = this.teacher.scienceTraceIndex();
+        const traceOpts = { deferPersist: true, dedupeIndex };
+        for (const trace of batch.unitScaleTraces) this.teacher.ingestScienceTrace(trace.content, trace.metadata, traceOpts);
+        for (const trace of batch.propertyTraces) this.teacher.ingestScienceTrace(trace.content, trace.metadata, traceOpts);
+        for (const trace of batch.magnitudeTraces) this.teacher.ingestScienceTrace(trace.content, trace.metadata, traceOpts);
+        const took = this.teacher.ingestRelationBatch(batch);
+        report.accepted = took.accepted;
+        report.agreed = took.agreed;
+        report.denied = took.denied;
+        report.negations = took.negations;
+        break;
+      }
       case 'definitions': {
+        const allowStem = source.id.startsWith('science-');
+        const shape = allowStem ? STEM_TERM_SHAPE : WORD_SHAPE;
         const definitions: Array<{ word: string; definition: string; example: string }> = [];
         for (const line of slice) {
           const row = parseRow<{ word?: unknown; definition?: unknown; example?: unknown }>(line);
@@ -307,11 +383,12 @@ export class CurriculumFeeder {
         // a gloss should therefore be allowed to admit its word, not be
         // skipped for not being in the deck yet.
         if (definitions.length > 0) {
-          const vocabulary = this.deckVocabulary();
+          const vocabulary = allowStem ? this.deckStemVocabulary() : this.deckVocabulary();
           report.grown = this.grow(
-            definitions.map((entry) => entry.word).filter((word) => WORD_SHAPE.test(word)),
+            definitions.map((entry) => entry.word).filter((word) => shape.test(word)),
             vocabulary,
-            GROWTH_PER_FEED
+            allowStem ? Math.max(GROWTH_PER_FEED, definitions.length) : GROWTH_PER_FEED,
+            allowStem
           );
           report.accepted = this.teacher.applyDefinitions(definitions);
         }
@@ -359,6 +436,34 @@ export class CurriculumFeeder {
           const check = checkProblem(this.teacher, row);
           if (check.verdict === 'correct') report.accepted += 1;
           else if (check.verdict === 'wrong') report.wrong += 1;
+          else report.abstained += 1;
+        }
+        break;
+      }
+      case 'science-problems': {
+        for (const line of slice) {
+          const row = parseScienceProblemRow(line);
+          if (row === null) {
+            report.skipped += 1;
+            continue;
+          }
+          const check = checkScienceProblem(this.teacher, row);
+          if (check.verdict === 'correct') report.accepted += 1;
+          else if (check.verdict === 'wrong') report.wrong += 1;
+          else report.abstained += 1;
+        }
+        break;
+      }
+      case 'experiments': {
+        for (const line of slice) {
+          const row = parseExperimentRow(line);
+          if (row === null) {
+            report.skipped += 1;
+            continue;
+          }
+          const ev = runExperimentDrillOnTeacher(this.teacher, row);
+          if (ev.verdict === 'correct') report.accepted += 1;
+          else if (ev.verdict === 'wrong') report.wrong += 1;
           else report.abstained += 1;
         }
         break;
@@ -481,7 +586,59 @@ export class CurriculumFeeder {
         }
         break;
       }
+      case 'science-relations': {
+        const rows = parseScienceRelationsJsonl(slice.join('\n'));
+        await maybeYield();
+        const vocabulary = this.deckStemVocabulary();
+        const toGrow = new Set<string>();
+        for (const row of rows) {
+          if (isValidStemNode(row.subject, row.predicate, false) && !vocabulary.has(row.subject)) {
+            toGrow.add(row.subject);
+          }
+          if (row.predicate !== 'measured-in' && isValidStemNode(row.object, row.predicate, true) && !vocabulary.has(row.object)) {
+            toGrow.add(row.object);
+          }
+        }
+        report.grown = this.grow(toGrow, vocabulary, Math.max(GROWTH_PER_FEED, slice.length * 2), true);
+        await maybeYield();
+        const batch = scienceRowsToBatch(rows, vocabulary);
+        report.skipped = batch.skipped;
+        const dedupeIndex = this.teacher.scienceTraceIndex();
+        const traceOpts = { deferPersist: true, dedupeIndex };
+        for (const trace of batch.unitScaleTraces) {
+          this.teacher.ingestScienceTrace(trace.content, trace.metadata, traceOpts);
+          await maybeYield();
+        }
+        for (const trace of batch.propertyTraces) {
+          this.teacher.ingestScienceTrace(trace.content, trace.metadata, traceOpts);
+          await maybeYield();
+        }
+        for (const trace of batch.magnitudeTraces) {
+          this.teacher.ingestScienceTrace(trace.content, trace.metadata, traceOpts);
+          await maybeYield();
+        }
+        const chunkSize = 250;
+        const maxLen = Math.max(batch.relations.length, batch.negations.length);
+        for (let offset = 0; offset < maxLen; offset += chunkSize) {
+          const subBatch = {
+            relations: batch.relations.slice(offset, offset + chunkSize),
+            negations: batch.negations.slice(offset, offset + chunkSize),
+            read: 0,
+            skipped: 0
+          };
+          const took = this.teacher.ingestRelationBatch(subBatch);
+          report.accepted += took.accepted;
+          report.agreed += took.agreed;
+          report.denied += took.denied;
+          report.negations += took.negations;
+          await yieldFn();
+          sliceStart = Date.now();
+        }
+        break;
+      }
       case 'definitions': {
+        const allowStem = source.id.startsWith('science-');
+        const shape = allowStem ? STEM_TERM_SHAPE : WORD_SHAPE;
         const definitions: Array<{ word: string; definition: string; example: string }> = [];
         for (const line of slice) {
           const row = parseRow<{ word?: unknown; definition?: unknown; example?: unknown }>(line);
@@ -493,11 +650,12 @@ export class CurriculumFeeder {
           await maybeYield();
         }
         if (definitions.length > 0) {
-          const vocabulary = this.deckVocabulary();
+          const vocabulary = allowStem ? this.deckStemVocabulary() : this.deckVocabulary();
           report.grown = this.grow(
-            definitions.map((entry) => entry.word).filter((word) => WORD_SHAPE.test(word)),
+            definitions.map((entry) => entry.word).filter((word) => shape.test(word)),
             vocabulary,
-            GROWTH_PER_FEED
+            allowStem ? Math.max(GROWTH_PER_FEED, definitions.length) : GROWTH_PER_FEED,
+            allowStem
           );
           await maybeYield();
           const defChunk = 100;
@@ -555,6 +713,36 @@ export class CurriculumFeeder {
         }
         break;
       }
+      case 'science-problems': {
+        for (const line of slice) {
+          const row = parseScienceProblemRow(line);
+          if (row === null) {
+            report.skipped += 1;
+            continue;
+          }
+          const check = checkScienceProblem(this.teacher, row);
+          if (check.verdict === 'correct') report.accepted += 1;
+          else if (check.verdict === 'wrong') report.wrong += 1;
+          else report.abstained += 1;
+          await maybeYield();
+        }
+        break;
+      }
+      case 'experiments': {
+        for (const line of slice) {
+          const row = parseExperimentRow(line);
+          if (row === null) {
+            report.skipped += 1;
+            continue;
+          }
+          const ev = runExperimentDrillOnTeacher(this.teacher, row);
+          if (ev.verdict === 'correct') report.accepted += 1;
+          else if (ev.verdict === 'wrong') report.wrong += 1;
+          else report.abstained += 1;
+          await maybeYield();
+        }
+        break;
+      }
     }
     this.teacher.setCurriculumCursor(source.id, end);
     report.ms = Date.now() - started;
@@ -565,11 +753,11 @@ export class CurriculumFeeder {
 /** One line for the learning stream. */
 export function describeFeed(report: FeedReport): string {
   const parts = [`${report.sourceId}: ${report.rows} rows`];
-  if (report.kind === 'relations') {
+  if (report.kind === 'relations' || report.kind === 'science-relations') {
     parts.push(`${report.accepted} new edges`, `${report.agreed} agreed`, `${report.denied} denied`, `${report.negations} negations`, `${report.grown} new words`);
   } else if (report.kind === 'passages') {
     parts.push(`${report.accepted} edges read`, `${report.negations} negations`);
-  } else if (report.kind === 'problems') {
+  } else if (report.kind === 'problems' || report.kind === 'science-problems' || report.kind === 'experiments') {
     const attempted = report.accepted + report.wrong;
     parts.push(
       `pass ${report.pass}${report.wrapped ? ' (corpus came round)' : ''}`,

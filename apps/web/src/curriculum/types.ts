@@ -25,7 +25,15 @@
  */
 import type { Relation, RelationPredicate } from '../teacher/relations';
 
-export type CurriculumKind = 'relations' | 'definitions' | 'dialogue' | 'passages' | 'problems';
+export type CurriculumKind =
+  | 'relations'
+  | 'science-relations'
+  | 'definitions'
+  | 'dialogue'
+  | 'passages'
+  | 'problems'
+  | 'science-problems'
+  | 'experiments';
 
 export interface CurriculumSource {
   /** Stable id — the cursor key in the learning state. */
@@ -76,3 +84,6 @@ export interface DefinitionBatch {
 /** A word the adapters may use: lowercase letters, an internal hyphen or
  *  apostrophe at most — the deck's own token shape. */
 export const WORD_SHAPE = /^[a-z]+(?:[-'][a-z]+)?$/;
+
+/** Multi-word STEM headword or chemical/alloy identifier (at least one letter, up to 9 tokens total). */
+export const STEM_TERM_SHAPE = /^(?=.*[a-z])[a-z0-9][a-z0-9-]*(?: [a-z0-9][a-z0-9-]*){0,8}$/;

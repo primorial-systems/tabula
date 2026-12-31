@@ -26,6 +26,8 @@ export type TechnicalStrand =
   | 'unit'
   | 'scientific-practice'
   | 'physics'
+  | 'materials'
+  | 'engineering'
   | 'chemistry'
   | 'biology'
   | 'earth-science'

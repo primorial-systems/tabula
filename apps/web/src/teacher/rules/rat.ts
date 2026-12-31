@@ -180,6 +180,10 @@ export function rational(numerator: number, denominator = 1): Rational {
   const sign = denominator < 0 ? -1 : 1;
   const n = Math.trunc(numerator) * sign;
   const d = Math.abs(Math.trunc(denominator));
+  if (d === 0) return { numerator: 0, denominator: 1 };
+  if (!Number.isSafeInteger(n) || !Number.isSafeInteger(d)) {
+    return { numerator: n, denominator: d };
+  }
   const g = gcdOf(n, d);
   return { numerator: n / g, denominator: d / g };
 }
@@ -191,7 +195,28 @@ export function rational(numerator: number, denominator = 1): Rational {
  * 0.30000000000000004.
  */
 export function rationalFromDecimal(value: string | number): Rational | null {
-  const text = typeof value === 'number' ? String(value) : value.trim();
+  const text = (typeof value === 'number' ? String(value) : value.trim()).trim();
+  const sci = /^(-?)(\d+)(?:\.(\d+))?[eE]([+-]?\d+)$/.exec(text);
+  if (sci !== null) {
+    const sign = sci[1] === '-' ? -1 : 1;
+    const whole = sci[2];
+    const fraction = sci[3] ?? '';
+    const exp = Number(sci[4]);
+    if (!Number.isInteger(exp) || Math.abs(exp) > 15) return null;
+    const digits = `${whole}${fraction}`.replace(/^0+/, '') || '0';
+    if (digits === '0') return { numerator: 0, denominator: 1 };
+    const netShift = exp - fraction.length;
+    if (netShift >= 0) {
+      const mulScale = 10 ** netShift;
+      const baseInt = Number(digits);
+      if (!Number.isSafeInteger(baseInt) || !Number.isSafeInteger(baseInt * mulScale)) return null;
+      return rational(sign * baseInt * mulScale, 1);
+    }
+    const denomScale = 10 ** (-netShift);
+    const baseInt = Number(digits);
+    if (!Number.isSafeInteger(baseInt) || !Number.isSafeInteger(denomScale)) return null;
+    return rational(sign * baseInt, denomScale);
+  }
   const hit = /^(-?)(\d+)(?:\.(\d+))?$/.exec(text);
   if (hit === null) return null;
   const sign = hit[1] === '-' ? -1 : 1;
@@ -199,7 +224,7 @@ export function rationalFromDecimal(value: string | number): Rational | null {
   const fraction = hit[3] ?? '';
   const scale = 10 ** fraction.length;
   const numerator = Number(`${whole}${fraction}`);
-  if (!Number.isSafeInteger(numerator)) return null;
+  if (!Number.isSafeInteger(numerator) || !Number.isSafeInteger(scale)) return null;
   return rational(sign * numerator, scale);
 }
 
@@ -301,9 +326,23 @@ export function ratToDecimal(term: Term): string | null {
 // ── exact arithmetic on Rational, for the readers' own guards ───────────
 export const ratAdd = (l: Rational, r: Rational): Rational => rational(l.numerator * r.denominator + r.numerator * l.denominator, l.denominator * r.denominator);
 export const ratSub = (l: Rational, r: Rational): Rational => rational(l.numerator * r.denominator - r.numerator * l.denominator, l.denominator * r.denominator);
-export const ratMul = (l: Rational, r: Rational): Rational => rational(l.numerator * r.numerator, l.denominator * r.denominator);
-export const ratDiv = (l: Rational, r: Rational): Rational | null =>
-  r.numerator === 0 ? null : rational(l.numerator * r.denominator, l.denominator * r.numerator);
+export const ratMul = (l: Rational, r: Rational): Rational => {
+  if (!Number.isSafeInteger(l.numerator) || !Number.isSafeInteger(l.denominator) || !Number.isSafeInteger(r.numerator) || !Number.isSafeInteger(r.denominator)) {
+    return rational(l.numerator * r.numerator, l.denominator * r.denominator);
+  }
+  const g1 = gcdOf(l.numerator, r.denominator);
+  const g2 = gcdOf(r.numerator, l.denominator);
+  return rational((l.numerator / g1) * (r.numerator / g2), (l.denominator / g2) * (r.denominator / g1));
+};
+export const ratDiv = (l: Rational, r: Rational): Rational | null => {
+  if (r.numerator === 0) return null;
+  if (!Number.isSafeInteger(l.numerator) || !Number.isSafeInteger(l.denominator) || !Number.isSafeInteger(r.numerator) || !Number.isSafeInteger(r.denominator)) {
+    return rational(l.numerator * r.denominator, l.denominator * r.numerator);
+  }
+  const g1 = gcdOf(l.numerator, r.numerator);
+  const g2 = gcdOf(r.denominator, l.denominator);
+  return rational((l.numerator / g1) * (r.denominator / g2), (l.denominator / g2) * (r.numerator / g1));
+};
 export const ratIsNegative = (value: Rational): boolean => value.numerator < 0;
 export const ratIsWhole = (value: Rational): boolean => rational(value.numerator, value.denominator).denominator === 1;
 export const ratToNumber = (value: Rational): number => value.numerator / value.denominator;

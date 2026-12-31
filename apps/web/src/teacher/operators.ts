@@ -10,7 +10,7 @@
  */
 
 import { isContentWord, tokenizeText } from './context';
-import { isATypeOf, inheritsPart, inheritsEdge, edgeObjects } from './chain';
+import { ancestors, isATypeOf, inheritsPart, inheritsEdge, edgeObjects } from './chain';
 import { isSuppressedReverseIsA } from './hasseLattice';
 import { chainPhrase, composeClaim } from './composition';
 import type { TokenCostModel } from './mdl';
@@ -581,6 +581,21 @@ export function applyOperator(utterance: string, ctx: OperatorContext): Operator
         target: isALead[2],
         answer: `${yesPrefix(strength)}, ${isALead[1]} is ${article(isALead[2])} ${isALead[2]}.`
       };
+    }
+    // Inherited taxonomic disjointness: if subject is-a ancestor and ancestor
+    // is explicitly confirmed-false for target (with no positive path), derive "No".
+    if (relations.length > 0 && ctx.negationOf !== undefined) {
+      for (const anc of ancestors(relations, isALead[1], denied)) {
+        if (anc === isALead[1]) continue;
+        if (ctx.negationOf(anc, 'is-a', isALead[2]) !== null) {
+          return {
+            kind: 'is-a',
+            subject: isALead[1],
+            target: isALead[2],
+            answer: `No, ${isALead[1]} is not ${article(isALead[2])} ${isALead[2]} — ${isALead[1]} is ${article(anc)} ${anc}, and ${article(anc)} ${anc} is not ${article(isALead[2])} ${isALead[2]}.`
+          };
+        }
+      }
     }
     // P1 graded fallback when the symbolic graph is silent (never resurrecting a suppressed reverse-hyponym leak).
     const score = isSuppressedReverseIsA(relations, isALead[1], isALead[2])

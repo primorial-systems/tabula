@@ -55,7 +55,7 @@ export const RELATION_PREDICATES: readonly RelationPredicate[] = [
 ];
 
 /** Where an edge came from — provenance decides priority on ties. */
-export type RelationOrigin = 'regex' | 'authored' | 'chaperone' | 'reading' | 'conceptnet' | 'conversation' | 'consolidated';
+export type RelationOrigin = 'regex' | 'authored' | 'chaperone' | 'reading' | 'conceptnet' | 'science' | 'conversation' | 'consolidated';
 
 /**
  * P14 CORROBORATION SOURCE CLASSES — the INDEPENDENT knowledge channels an
@@ -84,7 +84,7 @@ export type RelationOrigin = 'regex' | 'authored' | 'chaperone' | 'reading' | 'c
  *                     agreeing with a taught definition or a read passage
  *                     is what corroborates it.
  */
-export type SourceClass = 'curriculum' | 'conversation' | 'world-feedback' | 'definition' | 'reading' | 'conceptnet';
+export type SourceClass = 'curriculum' | 'conversation' | 'world-feedback' | 'definition' | 'reading' | 'conceptnet' | 'science-ontology';
 
 /** Every source class, in policy-order. */
 export const SOURCE_CLASSES: readonly SourceClass[] = [
@@ -93,7 +93,8 @@ export const SOURCE_CLASSES: readonly SourceClass[] = [
   'world-feedback',
   'definition',
   'reading',
-  'conceptnet'
+  'conceptnet',
+  'science-ontology'
 ];
 
 /** The source class a provenance origin states by itself. */
@@ -101,6 +102,7 @@ export function sourceClassForOrigin(origin: RelationOrigin): SourceClass {
   if (origin === 'chaperone') return 'definition';
   if (origin === 'reading') return 'reading';
   if (origin === 'conceptnet') return 'conceptnet';
+  if (origin === 'science') return 'science-ontology';
   if (origin === 'conversation' || origin === 'consolidated') return 'conversation';
   return 'curriculum';
 }
@@ -183,6 +185,8 @@ export interface Relation {
    * lives in the promotion gate, not in the proposer.
    */
   tier?: 'asserted' | 'hypothesis';
+  /** Optional physical/experimental validity regime ("the elastic limit", "laminar flow", "vacuum"). */
+  scope?: { readonly within: string };
 }
 
 /** A confirmed-false claim (P8): "golf is not a bird" — evidence-backed No. */
@@ -265,7 +269,7 @@ export function reconcileRelations(
  * with "an independent source agrees").
  */
 export function mergeRelations(...lists: readonly (readonly Relation[])[]): Relation[] {
-  const originPriority: Record<RelationOrigin, number> = { regex: 0, authored: 1, chaperone: 2, reading: 3, conversation: 4, consolidated: 5, conceptnet: 6 };
+  const originPriority: Record<RelationOrigin, number> = { regex: 0, authored: 1, science: 2, chaperone: 3, reading: 4, conversation: 5, consolidated: 6, conceptnet: 7 };
   const seen = new Map<string, Relation>();
   const merged: Relation[] = [];
   for (const list of lists) {

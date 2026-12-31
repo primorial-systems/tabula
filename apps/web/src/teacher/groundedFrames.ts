@@ -99,6 +99,12 @@ export function framesFor(
   const actions = edgeObjects(relations, subject, 'capable-of', deny).slice(0, 3);
   const purposes = edgeObjects(relations, subject, 'used-for', deny).slice(0, 3);
   const materials = edgeObjects(relations, subject, 'made-of', deny).slice(0, 3);
+  const units = edgeObjects(relations, subject, 'measured-in', deny).slice(0, 3);
+  const effects = edgeObjects(relations, subject, 'causes', deny).slice(0, 3);
+  const requirements = edgeObjects(relations, subject, 'requires', deny).slice(0, 3);
+  const dependencies = edgeObjects(relations, subject, 'depends-on', deny).slice(0, 3);
+  const definitions = edgeObjects(relations, subject, 'defined-as', deny).slice(0, 3);
+  const specialCases = edgeObjects(relations, subject, 'special-case-of', deny).slice(0, 3);
 
   if (parents.length > 0) frames.push(`A ${subject} is ${article(parents[0])} ${parents[0]}.`);
   else if (parts.length > 0) frames.push(`A ${subject} has ${listPhrase(parts)}.`);
@@ -106,12 +112,22 @@ export function framesFor(
   else if (actions.length > 0) frames.push(`A ${subject} can ${listPhrase(actions)}.`);
   else if (purposes.length > 0) frames.push(`A ${subject} is used for ${listPhrase(purposes)}.`);
   else if (materials.length > 0) frames.push(`A ${subject} is made of ${listPhrase(materials)}.`);
+  else if (units.length > 0) frames.push(`A ${subject} is measured in ${listPhrase(units)}.`);
+  else if (effects.length > 0) frames.push(`A ${subject} causes ${listPhrase(effects)}.`);
+  else if (requirements.length > 0) frames.push(`A ${subject} requires ${listPhrase(requirements)}.`);
+  else if (dependencies.length > 0) frames.push(`A ${subject} depends on ${listPhrase(dependencies)}.`);
+  else if (definitions.length > 0) frames.push(`A ${subject} is defined as ${listPhrase(definitions)}.`);
+  else if (specialCases.length > 0) frames.push(`A ${subject} is a special case of ${listPhrase(specialCases)}.`);
 
   if (parts.length > 0 && parents.length > 0) frames.push(`It has ${listPhrase(parts)}.`);
-  if (props.length > 0) frames.push(`It is ${listPhrase(props)}.`);
-  if (actions.length > 0) frames.push(`It can ${listPhrase(actions)}.`);
-  if (purposes.length > 0) frames.push(`It is used for ${listPhrase(purposes)}.`);
-  if (materials.length > 0) frames.push(`It is made of ${listPhrase(materials)}.`);
+  if (props.length > 0 && frames[0] !== `A ${subject} is ${listPhrase(props)}.`) frames.push(`It is ${listPhrase(props)}.`);
+  if (actions.length > 0 && frames[0] !== `A ${subject} can ${listPhrase(actions)}.`) frames.push(`It can ${listPhrase(actions)}.`);
+  if (purposes.length > 0 && frames[0] !== `A ${subject} is used for ${listPhrase(purposes)}.`) frames.push(`It is used for ${listPhrase(purposes)}.`);
+  if (materials.length > 0 && frames[0] !== `A ${subject} is made of ${listPhrase(materials)}.`) frames.push(`It is made of ${listPhrase(materials)}.`);
+  if (units.length > 0 && frames[0] !== `A ${subject} is measured in ${listPhrase(units)}.`) frames.push(`It is measured in ${listPhrase(units)}.`);
+  if (effects.length > 0 && frames[0] !== `A ${subject} causes ${listPhrase(effects)}.`) frames.push(`It causes ${listPhrase(effects)}.`);
+  if (requirements.length > 0 && frames[0] !== `A ${subject} requires ${listPhrase(requirements)}.`) frames.push(`It requires ${listPhrase(requirements)}.`);
+  if (dependencies.length > 0 && frames[0] !== `A ${subject} depends on ${listPhrase(dependencies)}.`) frames.push(`It depends on ${listPhrase(dependencies)}.`);
 
   // P10 COMPOSED FRAMES: claims no single edge states, backed by a sound
   // chain (is-a → has-part → capable-of ...). Each names the subject so the
@@ -425,7 +441,7 @@ export function extractSubject(sentence: string): string | null {
   // The subject is lazy so a multi-word verb ("depends on", "causes") is
   // never swallowed into it; the verb alternatives are the ones the claim
   // grammar (parseClaimsWithResidue) can read.
-  const hit = sentence.match(/^a[n]?\s+([a-z]+(?:\s+[a-z]+)*?)\s+(?:is|has|can|causes|requires|depends\s+on)\b/i);
+  const hit = sentence.match(/^a[n]?\s+([a-z]+(?:\s+[a-z]+)*?)\s+(?:is|has|can|cannot|causes|requires|depends\s+on)\b/i);
   return hit === null ? null : hit[1].toLowerCase();
 }
 
@@ -512,6 +528,11 @@ export function parseClaimsWithResidue(sentence: string, subject: string): { cla
       for (const object of splitObjects(aHas[2])) claims.push({ subject: aHas[1].toLowerCase(), predicate: 'has-part', object, negated: false });
       continue;
     }
+    const aCannot = clause.match(/^a[n]?\s+([a-z]+(?:\s+[a-z]+)*)\s+(?:cannot|can\s+not)\s+(.+)$/i);
+    if (aCannot !== null) {
+      for (const object of splitObjects(aCannot[2])) claims.push({ subject: aCannot[1].toLowerCase(), predicate: 'capable-of', object, negated: true });
+      continue;
+    }
     const aCan = clause.match(/^a[n]?\s+([a-z]+(?:\s+[a-z]+)*)\s+can\s+(.+)$/i);
     if (aCan !== null) {
       for (const object of splitObjects(aCan[2])) claims.push({ subject: aCan[1].toLowerCase(), predicate: 'capable-of', object, negated: false });
@@ -559,6 +580,11 @@ export function parseClaimsWithResidue(sentence: string, subject: string): { cla
     const has = clause.match(/^(?:it|they)\s+has\s+(.+)$/i);
     if (has !== null) {
       for (const object of splitObjects(has[1])) claims.push({ subject, predicate: 'has-part', object, negated: false });
+      continue;
+    }
+    const cannot = clause.match(/^(?:it|they)\s+(?:cannot|can\s+not)\s+(.+)$/i);
+    if (cannot !== null) {
+      for (const object of splitObjects(cannot[1])) claims.push({ subject, predicate: 'capable-of', object, negated: true });
       continue;
     }
     const can = clause.match(/^(?:it|they)\s+can\s+(.+)$/i);

@@ -37,6 +37,25 @@
 
 import { isContentWord } from './context';
 import type { Relation, RelationPredicate } from './relations';
+import { unitFor } from './science/dimensions';
+
+/** Explicit validity regime extracted from scientific prose. */
+export interface ReadingScope {
+  within: string;
+  outside: string | null;
+}
+
+/** Quantitative measurement or bound extracted from scientific prose. */
+export interface QuantitativePropertyClaim {
+  subject: string;
+  property: string;
+  value: number | null;
+  low: number;
+  high: number;
+  unit: string;
+  scope: ReadingScope | null;
+  sentence: string;
+}
 
 /** One claim lifted from a sentence, with the sentence as its provenance. */
 export interface ReadingClaim {
@@ -47,6 +66,8 @@ export interface ReadingClaim {
   negated: boolean;
   /** The sentence the claim was read from. */
   sentence: string;
+  /** Optional physical/experimental validity regime ("the elastic limit", "vacuum"). */
+  scope?: ReadingScope | null;
 }
 
 export interface ReadingResult {
@@ -62,6 +83,8 @@ export interface ReadingResult {
   sentencesRead: number;
   /** Sentences that produced at least one claim. */
   sentencesParsed: number;
+  /** Quantitative physical/materials property claims extracted with SI units. */
+  quantitativeProperties?: QuantitativePropertyClaim[];
 }
 
 export interface ReadingOptions {
@@ -250,20 +273,68 @@ const REDUCED_RELATIVE =
 const NP_END = new RegExp(`${PHRASE_END.source}|\\b(?:and|or|but|so|because|although|while|nor)\\b|${REDUCED_RELATIVE.source}`, 'i');
 
 /**
- * The head noun of a single noun phrase (English is head-final): the last
- * token before the phrase ends. Precision-first — when that token is a
- * placeholder ("a modern FORM of slavery") or a word the observer does not
- * know, the answer is null, never a walk leftwards into an adjective
- * ("trafficking is-a modern").
+ * Resolve a multi-word STEM headword suffix (5 -> 2 tokens) in `vocabulary`,
+ * normalizing trailing plurals on the final head token ("aluminum alloys" ->
+ * "aluminum alloy", "amorphous solids" -> "amorphous solid"). When `vocabulary`
+ * holds only single words, returns `null` so baseline single-word behavior is
+ * byte-identical.
  */
-function headNoun(phrase: string, vocabulary: ReadonlySet<string>, entities: ReadonlySet<string>): string | null {
+function resolveMultiWordSuffix(tokens: readonly string[], vocabulary: ReadonlySet<string>): string | null {
+  const cleaned = tokens
+    .map((t) => t.toLowerCase().replace(/[^a-z0-9-]/g, ''))
+    .filter((t) => t.length > 0);
+  if (cleaned.length < 2) return null;
+  const maxSpan = Math.min(5, cleaned.length);
+  for (let span = maxSpan; span >= 2; span -= 1) {
+    const slice = cleaned.slice(cleaned.length - span);
+    const tail = slice[slice.length - 1];
+    const prefix = slice.slice(0, -1).join(' ');
+    const tailForms: string[] = [tail];
+    if (tail.endsWith('ies') && tail.length > 4) tailForms.push(`${tail.slice(0, -3)}y`);
+    if (tail.endsWith('ses') || tail.endsWith('xes') || tail.endsWith('ches') || tail.endsWith('shes')) {
+      tailForms.push(tail.slice(0, -2));
+    }
+    if (tail.endsWith('s') && !tail.endsWith('ss') && tail.length > 3) tailForms.push(tail.slice(0, -1));
+    for (const form of tailForms) {
+      const candidate = `${prefix} ${form}`;
+      if (vocabulary.has(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
+/**
+ * The head noun of a single noun phrase (English is head-final): resolves the
+ * last token before the phrase ends first so adjective modifiers never shadow
+ * known head nouns ("a renewable resource" -> "resource"). Only falls back to
+ * a multi-word STEM entry in `vocabulary` when the final head token is not
+ * independently known (or when `preferMultiWord` is true for quantitative
+ * property extraction such as "yield strength" or "elastic modulus").
+ * Precision-first — when the final token is a placeholder ("a modern FORM of
+ * slavery") or in NON_HEAD, the answer is null, never a walk leftwards.
+ */
+function headNoun(
+  phrase: string,
+  vocabulary: ReadonlySet<string>,
+  entities: ReadonlySet<string>,
+  preferMultiWord = false
+): string | null {
   const cut = phrase.search(NP_END);
   const head = (cut > 0 ? phrase.slice(0, cut) : cut === 0 ? '' : phrase).trim();
-  const tokens = head.split(/\s+/).filter((token) => token.length > 0);
+  const tokens = head
+    .replace(/^(?:a|an|the)\s+/i, '')
+    .split(/\s+/)
+    .filter((token) => token.length > 0);
   if (tokens.length === 0) return null;
   const last = tokens[tokens.length - 1].toLowerCase().replace(/[^a-z-]/g, '');
   if (last.length === 0 || NON_HEAD.has(last)) return null;
-  return resolveWord(tokens[tokens.length - 1], vocabulary, entities);
+  if (preferMultiWord) {
+    const multi = resolveMultiWordSuffix(tokens, vocabulary);
+    if (multi !== null) return multi;
+  }
+  const single = resolveWord(tokens[tokens.length - 1], vocabulary, entities);
+  if (single !== null) return single;
+  return preferMultiWord ? null : resolveMultiWordSuffix(tokens, vocabulary);
 }
 
 /**
@@ -379,6 +450,10 @@ function subjectOf(
   // (Simple Wikipedia bench: "other located-in city").
   if (/^(?:the\s+)?(?:others?|some|many|most|all|none|each|both|several|few|everyone|everybody|someone|somebody|people|one)$/.test(trimmed)) return null;
   const tokens = trimmed.replace(/^(?:a|an|the|every|all|most|some)\s+/, '').split(/\s+/);
+  // Multi-word STEM subject check first ("silicon carbide", "thermal conductivity",
+  // "hooke law", "carbon fiber composite") so "silicon carbide" never collapses to "silicon".
+  const multiSubject = resolveMultiWordSuffix(tokens, vocabulary);
+  if (multiSubject !== null) return multiSubject;
   // An ENTITY anywhere in the subject phrase wins over a common-noun head:
   // "the god Zeus" and "Zeus, king of the gods" are both about Zeus.
   for (const token of tokens) {
@@ -415,6 +490,14 @@ interface Pattern {
  * clause of the critic's claim grammar; nothing outside this set is ingested.
  */
 const PATTERNS: readonly Pattern[] = [
+  { regex: /^(.+?)\s+(?:is|are)\s+measured\s+in\s+(.+)$/i, predicate: 'measured-in' },
+  { regex: /^(.+?)\s+(?:is|are)\s+(?:a\s+)?special\s+case\s+of\s+(.+)$/i, predicate: 'special-case-of' },
+  { regex: /^(.+?)\s+(?:is|are)\s+defined\s+as\s+(.+)$/i, predicate: 'defined-as' },
+  { regex: /^(.+?)\s+(?:is|are)\s+the\s+opposite\s+of\s+(.+)$/i, predicate: 'opposite-of' },
+  { regex: /^(.+?)\s+depends?\s+on\s+(.+)$/i, predicate: 'depends-on' },
+  { regex: /^(.+?)\s+requires?\s+(.+)$/i, predicate: 'requires' },
+  { regex: /^(.+?)\s+(?:causes?|induces?)\s+(.+)$/i, predicate: 'causes' },
+  { regex: /^(.+?)\s+(?:cannot|can\s+not)\s+(.+)$/i, predicate: 'capable-of', negated: true },
   { regex: /^(.+?)\s+(?:is|are|was|were)\s+not\s+(?:a|an|the)?\s*(.+)$/i, predicate: 'is-a', negated: true },
   { regex: /^(.+?)\s+(?:is|are|was|were)\s+(?:a|an)\s+(?:kind|type|sort)\s+of\s+(.+)$/i, predicate: 'is-a' },
   { regex: /^(.+?)\s+(?:is|are|was|were)\s+used\s+(?:for|to)\s+(.+)$/i, predicate: 'used-for' },
@@ -426,6 +509,97 @@ const PATTERNS: readonly Pattern[] = [
   { regex: /^(.+?)\s+(?:is|are|was|were)\s+(?:a|an|the)\s+(.+)$/i, predicate: 'is-a' }
 ];
 
+/** Extract explicit scientific validity regime from a fronted qualifier. */
+const DISCOURSE_FRONTED = /^(?:in reality|in fact|in general|in addition|in contrast|in particular|at first|at last|on average|for example|for instance)\b/i;
+
+export function extractRegimeScope(cleanSentence: string): { scope: ReadingScope | null; body: string } {
+  const regimeHit = cleanSentence.match(
+    /^(?:within|under|below|above|for|in|at)\s+([^,]{3,56}),\s+(.+)$/i
+  );
+  if (regimeHit !== null && !DISCOURSE_FRONTED.test(cleanSentence)) {
+    const rawPrefix = cleanSentence.slice(0, cleanSentence.indexOf(',')).trim();
+    const prepMatch = /^(within|under|below|above|for|in|at)\s+(.+)$/i.exec(rawPrefix);
+    const regimeText = prepMatch !== null ? `${prepMatch[1].toLowerCase()} ${prepMatch[2].trim().toLowerCase()}` : rawPrefix.toLowerCase();
+    return {
+      scope: { within: regimeText, outside: null },
+      body: regimeHit[2].trim()
+    };
+  }
+  return { scope: null, body: cleanSentence };
+}
+
+/** Parse quantitative physical/material property statements with explicit SI units. */
+export function readQuantitativeProperty(
+  mainClause: string,
+  vocabulary: ReadonlySet<string>,
+  entities: ReadonlySet<string>,
+  narrative: string | null,
+  scope: ReadingScope | null,
+  rawSentence: string
+): QuantitativePropertyClaim | null {
+  if (!readable(rawSentence, false)) return null;
+
+  // Shape 1: "<subject> has [a|an] <property> between <low> and <high> <unit>"
+  const rangeHas = mainClause.match(
+    /^(.+?)\s+(?:has|have)\s+(?:(?:a|an)\s+)?([a-z][a-z\s-]{1,40}?)\s+between\s+(-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)\s+and\s+(-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)\s+([a-z][a-z0-9^/*·()\s-]{0,36})$/i
+  );
+  if (rangeHas !== null) {
+    const subject = subjectOf(rangeHas[1], vocabulary, entities, narrative, false);
+    const prop = headNoun(rangeHas[2], vocabulary, entities, true);
+    const low = Number(rangeHas[3]);
+    const high = Number(rangeHas[4]);
+    const unit = unitFor(rangeHas[5].trim());
+    if (subject !== null && prop !== null && unit !== null && Number.isFinite(low) && Number.isFinite(high) && low <= high) {
+      return { subject, property: prop, value: null, low, high, unit: unit.name, scope, sentence: rawSentence };
+    }
+  }
+
+  // Shape 2: "<subject> has [a|an] <property> of <value> <unit>"
+  const exactHas = mainClause.match(
+    /^(.+?)\s+(?:has|have)\s+(?:(?:a|an)\s+)?([a-z][a-z\s-]{1,40}?)\s+of\s+(-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)\s+([a-z][a-z0-9^/*·()\s-]{0,36})$/i
+  );
+  if (exactHas !== null) {
+    const subject = subjectOf(exactHas[1], vocabulary, entities, narrative, false);
+    const prop = headNoun(exactHas[2], vocabulary, entities, true);
+    const val = Number(exactHas[3]);
+    const unit = unitFor(exactHas[4].trim());
+    if (subject !== null && prop !== null && unit !== null && Number.isFinite(val)) {
+      return { subject, property: prop, value: val, low: val, high: val, unit: unit.name, scope, sentence: rawSentence };
+    }
+  }
+
+  // Shape 3: "[the] <property> of <subject> (is|lies|ranges) between <low> and <high> <unit>"
+  const propOfRange = mainClause.match(
+    /^(?:the\s+)?([a-z][a-z\s-]{1,40}?)\s+of\s+([a-z][a-z\s-]{1,40}?)\s+(?:is|lies|ranges|falls)\s+between\s+(-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)\s+and\s+(-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)\s+([a-z][a-z0-9^/*·()\s-]{0,36})$/i
+  );
+  if (propOfRange !== null) {
+    const prop = headNoun(propOfRange[1], vocabulary, entities, true);
+    const subject = subjectOf(propOfRange[2], vocabulary, entities, narrative, false);
+    const low = Number(propOfRange[3]);
+    const high = Number(propOfRange[4]);
+    const unit = unitFor(propOfRange[5].trim());
+    if (subject !== null && prop !== null && unit !== null && Number.isFinite(low) && Number.isFinite(high) && low <= high) {
+      return { subject, property: prop, value: null, low, high, unit: unit.name, scope, sentence: rawSentence };
+    }
+  }
+
+  // Shape 4: "[the] <property> of <subject> (is|equals) <value> <unit>"
+  const propOfExact = mainClause.match(
+    /^(?:the\s+)?([a-z][a-z\s-]{1,40}?)\s+of\s+([a-z][a-z\s-]{1,40}?)\s+(?:is|equals)\s+(-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)\s+([a-z][a-z0-9^/*·()\s-]{0,36})$/i
+  );
+  if (propOfExact !== null) {
+    const prop = headNoun(propOfExact[1], vocabulary, entities, true);
+    const subject = subjectOf(propOfExact[2], vocabulary, entities, narrative, false);
+    const val = Number(propOfExact[3]);
+    const unit = unitFor(propOfExact[4].trim());
+    if (subject !== null && prop !== null && unit !== null && Number.isFinite(val)) {
+      return { subject, property: prop, value: val, low: val, high: val, unit: unit.name, scope, sentence: rawSentence };
+    }
+  }
+
+  return null;
+}
+
 /** Read one sentence into claims (empty when nothing parses). */
 export function readSentence(
   sentence: string,
@@ -436,10 +610,11 @@ export function readSentence(
 ): ReadingClaim[] {
   const clean = sentence.replace(/\s+/g, ' ').replace(/[.!?]+$/, '').trim();
   if (clean.length === 0) return [];
+  const { scope: extractedScope, body: afterRegime } = extractRegimeScope(clean);
   // A FRONTED phrase is not the subject: "In reality, the violin had not
   // been invented" is about the violin, not about reality. Strip a leading
   // adverbial or prepositional phrase before looking for the subject.
-  const fronted = clean.replace(
+  const fronted = afterRegime.replace(
     /^(?:in|at|on|by|during|after|before|since|from|for|with|within|throughout|according to|because of|due to|traditionally|today|later|then|however|meanwhile|eventually|finally|originally|generally|usually|often|sometimes|also|therefore|thus|hence|instead|besides|overall|nevertheless|likewise|similarly|indeed)\b[^,]{0,60},\s*/i,
     ''
   );
@@ -462,35 +637,46 @@ export function readSentence(
     // The modality gate is applied ONCE the subject is known, because the
     // encyclopedic past is only readable about a named entity.
     if (!readable(sentence, entities.has(subject))) return [];
-    let objects = objectList(hit[2], vocabulary, entities, pattern.predicate === 'is-a');
+    let objects: string[];
+    let claimScope: ReadingScope | null = extractedScope;
+    if (pattern.predicate === 'measured-in') {
+      const unit = unitFor(hit[2].trim());
+      objects = unit === null ? [] : [unit.name];
+    } else {
+      const singleObj =
+        pattern.predicate === 'is-a' ||
+        pattern.predicate === 'special-case-of' ||
+        pattern.predicate === 'defined-as' ||
+        pattern.predicate === 'opposite-of';
+      objects = objectList(hit[2], vocabulary, entities, singleObj);
+    }
     // Parts are physical constituents; events and states are not.
     if (pattern.predicate === 'has-part') {
-      // Parts are constituents, not people or events: "Hera has two
-      // daughters ... Hebe, Ares" is kinship, and the observer has no
-      // kinship predicate, so those objects are dropped rather than
-      // recorded as anatomy.
       objects = objects.filter((object) => !NOT_A_PART.has(object) && !entities.has(object));
     }
-    // An ability is a VERB: "can fly", "can swim". Prose like "can make
-    // themselves invisible to humans" must not yield "capable-of human", so
-    // only the first token after "can" is taken and only when it is a bare
-    // verb (no article or adjective in front of it).
+    // An ability is a VERB: "can fly", "can swim", "cannot travel in vacuum".
     if (pattern.predicate === 'capable-of') {
-      // Leading adverbs are skipped ("can EASILY be sent", "can ALSO fly").
+      const tailRegime = /\s+\b(in|within|under|below|above)\s+([a-z][a-z\s-]{2,36})$/i.exec(hit[2].trim());
+      if (tailRegime !== null && claimScope === null) {
+        claimScope = { within: `${tailRegime[1].toLowerCase()} ${tailRegime[2].trim().toLowerCase()}`, outside: null };
+      }
       const afterCan = hit[2].trim().split(/\s+/).filter((token) => !/ly$/i.test(token) || /^(?:fly|apply|reply|supply|rely|multiply)$/i.test(token));
       const first = afterCan[0]?.toLowerCase().replace(/[^a-z-]/g, '') ?? '';
       const verb = resolveWord(first, vocabulary, entities);
-      // Copular and appearance verbs state no ability: "can look like a box",
-      // "can be dangerous", "can seem large".
       const notAnAbility = /^(?:look|looks|seem|seems|be|become|appear|appears|mean|means|include|includes|refer|refers|also|only|sometimes|often|still|even|then|now)$/;
       objects = verb === null || notAnAbility.test(first) || /^(?:a|an|the|his|her|its|their|this|that|very|more|most)$/.test(first) ? [] : [verb];
     }
     const claims = objects
       .filter((object) => object !== subject)
-      // "a temple is a general TERM for…" — an attribute or metalinguistic
-      // noun as the is-a object names no kind either.
       .filter((object) => !(pattern.predicate === 'is-a' && ATTRIBUTE_NOUN.has(object)))
-      .map((object) => ({ subject, predicate: pattern.predicate, object, negated: pattern.negated === true, sentence: clean }));
+      .map((object) => ({
+        subject,
+        predicate: pattern.predicate,
+        object,
+        negated: pattern.negated === true,
+        sentence: clean,
+        ...(claimScope !== null ? { scope: claimScope } : {})
+      }));
     if (claims.length > 0) return claims;
   }
   return [];
@@ -509,6 +695,7 @@ export function readText(text: string, options: ReadingOptions): ReadingResult {
   const source = options.source ?? 'reading';
   const relations: Relation[] = [];
   const negations: ReadingResult['negations'] = [];
+  const quantitativeProperties: QuantitativePropertyClaim[] = [];
   const unknownWords = new Map<string, number>();
   const knownWords = new Map<string, number>();
   const seen = new Set<string>();
@@ -534,6 +721,30 @@ export function readText(text: string, options: ReadingOptions): ReadingResult {
       else if (!NON_HEAD.has(word)) unknownWords.set(word, (unknownWords.get(word) ?? 0) + 1);
     }
 
+    const cleanSent = sentence.replace(/\s+/g, ' ').replace(/[.!?]+$/, '').trim();
+    const { scope: quantScope, body: quantBody } = extractRegimeScope(cleanSent);
+    const quantMain = quantBody.split(/\b(?:because|although|though|while|which|who|that|when|since|so that)\b/i)[0].trim();
+    const quant = readQuantitativeProperty(quantMain, vocabulary, entities, narrative, quantScope, cleanSent);
+    if (quant !== null) {
+      quantitativeProperties.push(quant);
+      sentencesParsed += 1;
+      narrative = quant.subject;
+      const qKey = `${quant.subject}\u0000has-property\u0000${quant.property}\u0000false`;
+      if (!seen.has(qKey) && vocabulary.has(quant.property)) {
+        seen.add(qKey);
+        const scopeSuffix = quant.scope !== null ? ` [within: ${quant.scope.within}]` : '';
+        relations.push({
+          subject: quant.subject,
+          predicate: 'has-property',
+          object: quant.property,
+          source: `${source}${scopeSuffix}: ${quant.sentence}`,
+          origin: 'reading',
+          sourceClasses: ['reading']
+        });
+      }
+      continue;
+    }
+
     const claims = readSentence(sentence, vocabulary, narrative, entities);
     if (claims.length === 0) {
       // A sentence the grammar could not read breaks the referential chain:
@@ -553,11 +764,12 @@ export function readText(text: string, options: ReadingOptions): ReadingResult {
       if (claim.negated) {
         negations.push({ subject: claim.subject, predicate: claim.predicate, object: claim.object, sentence: claim.sentence });
       } else {
+        const scopeSuffix = claim.scope !== undefined && claim.scope !== null ? ` [within: ${claim.scope.within}]` : '';
         relations.push({
           subject: claim.subject,
           predicate: claim.predicate,
           object: claim.object,
-          source: `${source}: ${claim.sentence}`,
+          source: `${source}${scopeSuffix}: ${claim.sentence}`,
           origin: 'reading',
           sourceClasses: ['reading']
         });
@@ -565,5 +777,13 @@ export function readText(text: string, options: ReadingOptions): ReadingResult {
     }
   }
 
-  return { relations, negations, unknownWords, knownWords, sentencesRead: sentences.length, sentencesParsed };
+  return {
+    relations,
+    negations,
+    unknownWords,
+    knownWords,
+    sentencesRead: sentences.length,
+    sentencesParsed,
+    quantitativeProperties
+  };
 }
