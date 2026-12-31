@@ -388,3 +388,399 @@ export const SEDENION_ZERO_DIVISOR_BANK: ReadonlyArray<{ u: Sedenion; v: Sedenio
   void CANONICAL_ZERO_DIVISOR_ASSESSORS;
   return bank;
 })();
+
+export function sedenionIdentity(): Sedenion {
+  const out = new Float64Array(16);
+  out[0] = 1;
+  return out;
+}
+
+export function sedenionNorm(x: ArrayLike<number>): number {
+  let maxAbs = 0;
+  const len = Math.min(16, x.length);
+  for (let i = 0; i < len; i += 1) {
+    const a = Math.abs(x[i]);
+    if (!Number.isFinite(a)) throw new Error(`sedenionNorm: non-finite component at index ${i}`);
+    if (a > maxAbs) maxAbs = a;
+  }
+  if (maxAbs === 0) return 0;
+  const invMax = 1 / maxAbs;
+  let sum = 0;
+  for (let i = 0; i < len; i += 1) {
+    const scaled = x[i] * invMax;
+    sum += scaled * scaled;
+  }
+  return maxAbs * Math.sqrt(sum);
+}
+
+export function sedenionNormalize(x: ArrayLike<number>, out: Sedenion = new Float64Array(16)): Sedenion {
+  const n = sedenionNorm(x);
+  if (n < 1e-15) {
+    out.fill(0);
+    out[0] = 1;
+    return out;
+  }
+  const inv = 1 / n;
+  for (let i = 0; i < 16; i += 1) out[i] = (x[i] ?? 0) * inv;
+  return out;
+}
+
+export function sedenionCommutatorNorm(a: ArrayLike<number>, b: ArrayLike<number>): number {
+  const ab = sedenionMultiply(a, b);
+  const ba = sedenionMultiply(b, a);
+  let sum = 0;
+  for (let i = 0; i < 16; i += 1) {
+    const d = ab[i] - ba[i];
+    sum += d * d;
+  }
+  return Math.sqrt(sum);
+}
+
+export function sedenionAssociatorNorm(
+  a: ArrayLike<number>,
+  b: ArrayLike<number>,
+  c: ArrayLike<number>
+): number {
+  const left = sedenionMultiply(sedenionMultiply(a, b), c);
+  const right = sedenionMultiply(a, sedenionMultiply(b, c));
+  let sum = 0;
+  for (let i = 0; i < 16; i += 1) {
+    const d = left[i] - right[i];
+    sum += d * d;
+  }
+  return Math.sqrt(sum);
+}
+
+export interface CanonicalMorenoZeroDivisorWitness {
+  readonly a: Sedenion;
+  readonly b: Sedenion;
+  readonly unitA: Sedenion;
+  readonly unitB: Sedenion;
+  readonly product: Sedenion;
+  readonly unitProduct: Sedenion;
+  readonly productNorm: number;
+  readonly unitProductNorm: number;
+  readonly axes: readonly [3, 10, 6, 15];
+}
+
+/**
+ * Canonical Moreno zero-divisor pair (`P034` Assay D, §5.4):
+ *   `a = e_3 + e_10`, `b = e_6 - e_15`, satisfying `||a * b||_2 = 0`.
+ */
+export function canonicalMorenoZeroDivisorPair(): CanonicalMorenoZeroDivisorWitness {
+  const a = new Float64Array(16);
+  const b = new Float64Array(16);
+  a[3] = 1;
+  a[10] = 1;
+  b[6] = 1;
+  b[15] = -1;
+
+  const invSqrt2 = 1 / Math.sqrt(2);
+  const unitA = new Float64Array(16);
+  const unitB = new Float64Array(16);
+  unitA[3] = invSqrt2;
+  unitA[10] = invSqrt2;
+  unitB[6] = invSqrt2;
+  unitB[15] = -invSqrt2;
+
+  const product = sedenionMultiply(a, b);
+  const unitProduct = sedenionMultiply(unitA, unitB);
+  return {
+    a,
+    b,
+    unitA,
+    unitB,
+    product,
+    unitProduct,
+    productNorm: sedenionNorm(product),
+    unitProductNorm: sedenionNorm(unitProduct),
+    axes: [3, 10, 6, 15]
+  };
+}
+
+export interface GeodesicSlerpOptions {
+  /** Take the shortest hemisphere arc when `<u0, u1> < 0` (default `true`). */
+  shortestArc?: boolean;
+  /** Zero-norm guard epsilon (default `1e-12`). */
+  eps?: number;
+}
+
+/**
+ * Hurwitz-safe great-circle geodesic SLERP on the unit sphere `S^(d-1)`.
+ *
+ * Avoids Cayley-Dickson multiplicative interpolation `s0 * (s0^-1 * s1)^t`,
+ * which breaks in 16D Sedenions due to non-alternativity and zero divisors
+ * (Hurwitz's theorem limits normed division algebras to dims 1, 2, 4, 8).
+ */
+export function sphereGeodesicSlerp(
+  s0: ArrayLike<number>,
+  s1: ArrayLike<number>,
+  t: number,
+  options: GeodesicSlerpOptions = {}
+): Float64Array {
+  const dim = s0.length;
+  if (dim === 0 || s1.length !== dim) {
+    throw new Error(`sphereGeodesicSlerp: mismatched dimensions ${s0.length} vs ${s1.length}`);
+  }
+  if (!Number.isFinite(t)) {
+    throw new Error(`sphereGeodesicSlerp: t must be finite, got ${t}`);
+  }
+  const eps = options.eps ?? 1e-12;
+  const shortestArc = options.shortestArc ?? true;
+
+  const normVec = (v: ArrayLike<number>): { unit: Float64Array; valid: boolean } => {
+    let maxAbs = 0;
+    for (let i = 0; i < dim; i += 1) {
+      const val = v[i];
+      if (!Number.isFinite(val)) throw new Error(`sphereGeodesicSlerp: non-finite entry at ${i}`);
+      const a = Math.abs(val);
+      if (a > maxAbs) maxAbs = a;
+    }
+    const unit = new Float64Array(dim);
+    if (maxAbs < eps) return { unit, valid: false };
+    const invMax = 1 / maxAbs;
+    let sumSq = 0;
+    for (let i = 0; i < dim; i += 1) {
+      const sc = v[i] * invMax;
+      sumSq += sc * sc;
+    }
+    const n = maxAbs * Math.sqrt(sumSq);
+    if (n < eps) return { unit, valid: false };
+    const invN = 1 / n;
+    for (let i = 0; i < dim; i += 1) unit[i] = v[i] * invN;
+    return { unit, valid: true };
+  };
+
+  const n0 = normVec(s0);
+  const n1 = normVec(s1);
+  if (!n0.valid && !n1.valid) {
+    const fallback = new Float64Array(dim);
+    fallback[0] = 1;
+    return fallback;
+  }
+  if (!n0.valid) return n1.unit;
+  if (!n1.valid) return n0.unit;
+
+  const u0 = n0.unit;
+  const u1 = new Float64Array(n1.unit);
+
+  let dot = 0;
+  for (let i = 0; i < dim; i += 1) dot += u0[i] * u1[i];
+  dot = Math.max(-1, Math.min(1, dot));
+
+  if (shortestArc && dot < 0) {
+    for (let i = 0; i < dim; i += 1) u1[i] = -u1[i];
+    dot = -dot;
+  }
+
+  const out = new Float64Array(dim);
+  if (dot > 1 - 1e-8) {
+    for (let i = 0; i < dim; i += 1) out[i] = (1 - t) * u0[i] + t * u1[i];
+    return normVec(out).unit;
+  }
+
+  if (dot < -1 + 1e-8 && dim >= 2) {
+    // Exact antipodal fallback when shortestArc === false: pick basis axis with smallest |u0[k]|
+    let minIdx = 0;
+    let minAbs = Math.abs(u0[0]);
+    for (let i = 1; i < dim; i += 1) {
+      const a = Math.abs(u0[i]);
+      if (a < minAbs) {
+        minAbs = a;
+        minIdx = i;
+      }
+    }
+    const perp = new Float64Array(dim);
+    perp[minIdx] = 1;
+    const proj = u0[minIdx];
+    for (let i = 0; i < dim; i += 1) perp[i] -= proj * u0[i];
+    const perpUnit = normVec(perp).unit;
+    const angle = Math.PI * t;
+    const c = Math.cos(angle);
+    const s = Math.sin(angle);
+    for (let i = 0; i < dim; i += 1) out[i] = c * u0[i] + s * perpUnit[i];
+    return normVec(out).unit;
+  }
+
+  const omega = Math.acos(dot);
+  const sinOmega = Math.sin(omega);
+  const w0 = Math.sin((1 - t) * omega) / sinOmega;
+  const w1 = Math.sin(t * omega) / sinOmega;
+  for (let i = 0; i < dim; i += 1) out[i] = w0 * u0[i] + w1 * u1[i];
+  return normVec(out).unit;
+}
+
+/**
+ * Hurwitz-safe `S^15` great-circle geodesic SLERP for 16D Sedenions (`P034` §5.6).
+ */
+export function s15GeodesicSlerp(
+  s0: ArrayLike<number>,
+  s1: ArrayLike<number>,
+  t: number,
+  options: GeodesicSlerpOptions = {}
+): Sedenion {
+  if (s0.length !== 16 || s1.length !== 16) {
+    throw new Error(`s15GeodesicSlerp requires 16D vectors, got ${s0.length} and ${s1.length}`);
+  }
+  return sphereGeodesicSlerp(s0, s1, t, options);
+}
+
+/** Geodesic arc length on `S^15` in `[0, pi]`. */
+export function s15GeodesicDistance(s0: ArrayLike<number>, s1: ArrayLike<number>): number {
+  if (s0.length !== 16 || s1.length !== 16) {
+    throw new Error(`s15GeodesicDistance requires 16D vectors, got ${s0.length} and ${s1.length}`);
+  }
+  const n0 = sedenionNorm(s0);
+  const n1 = sedenionNorm(s1);
+  if (n0 < 1e-12 || n1 < 1e-12) return 0;
+  let dot = 0;
+  for (let i = 0; i < 16; i += 1) dot += (s0[i] / n0) * (s1[i] / n1);
+  return Math.acos(Math.max(-1, Math.min(1, dot)));
+}
+
+export interface CayleyDicksonAlgebraStats {
+  readonly dimension: 2 | 4 | 8 | 16;
+  readonly meanCommutatorNorm: number;
+  readonly meanAssociatorNorm: number;
+  readonly maxNormMultiplicationDrift: number;
+}
+
+export interface CayleyDicksonAssayResult {
+  readonly complex: CayleyDicksonAlgebraStats;
+  readonly quaternion: CayleyDicksonAlgebraStats;
+  readonly octonion: CayleyDicksonAlgebraStats;
+  readonly sedenion: CayleyDicksonAlgebraStats;
+  readonly canonicalMorenoZeroDivisorNorm: number;
+  readonly passed: boolean;
+}
+
+function cayleyDicksonMulRecursive(a: ArrayLike<number>, b: ArrayLike<number>): Float64Array {
+  const n = a.length;
+  if (n === 1) return new Float64Array([a[0] * b[0]]);
+  const half = n >> 1;
+  const p = new Float64Array(half);
+  const q = new Float64Array(half);
+  const r = new Float64Array(half);
+  const s = new Float64Array(half);
+  const conjS = new Float64Array(half);
+  const conjR = new Float64Array(half);
+  for (let i = 0; i < half; i += 1) {
+    p[i] = a[i];
+    q[i] = a[i + half];
+    r[i] = b[i];
+    s[i] = b[i + half];
+    conjS[i] = i === 0 ? s[0] : -s[i];
+    conjR[i] = i === 0 ? r[0] : -r[i];
+  }
+  const pr = cayleyDicksonMulRecursive(p, r);
+  const cSq = cayleyDicksonMulRecursive(conjS, q);
+  const sp = cayleyDicksonMulRecursive(s, p);
+  const qcR = cayleyDicksonMulRecursive(q, conjR);
+  const out = new Float64Array(n);
+  for (let i = 0; i < half; i += 1) {
+    out[i] = pr[i] - cSq[i];
+    out[i + half] = sp[i] + qcR[i];
+  }
+  return out;
+}
+
+/**
+ * Assay D (`P034` §5.4 & §14.2): Resolves the Cayley-Dickson algebraic selection
+ * across `C (2D)`, `H (4D)`, `O (8D)`, and `S (16D)`, verifying:
+ *   - `C`: commutative & associative
+ *   - `H`: non-commutative & associative (`||(ab)c - a(bc)|| < 1e-12`)
+ *   - `O`: non-commutative, non-associative, normed division (`||xy|| == ||x|| ||y||`)
+ *   - `S`: non-commutative, non-associative, and exact Moreno zero divisor `(e3+e10)*(e6-e15) = 0`
+ */
+export function runCayleyDicksonAlgebraAssay(
+  sampleCount = 250,
+  seed = 2026
+): CayleyDicksonAssayResult {
+  let rngState = seed >>> 0;
+  const nextUniform = (): number => {
+    rngState = fmix32(rngState + 0x9e3779b9);
+    return (rngState >>> 8) / 0x01000000;
+  };
+  const nextNormal = (): number => {
+    const u1 = Math.max(1e-12, nextUniform());
+    const u2 = nextUniform();
+    return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+  };
+  const randomUnit = (dim: number): Float64Array => {
+    const v = new Float64Array(dim);
+    let sumSq = 0;
+    for (let i = 0; i < dim; i += 1) {
+      const g = nextNormal();
+      v[i] = g;
+      sumSq += g * g;
+    }
+    const inv = sumSq > 1e-18 ? 1 / Math.sqrt(sumSq) : 1;
+    for (let i = 0; i < dim; i += 1) v[i] *= inv;
+    return v;
+  };
+  const l2Norm = (v: Float64Array): number => {
+    let s = 0;
+    for (let i = 0; i < v.length; i += 1) s += v[i] * v[i];
+    return Math.sqrt(s);
+  };
+  const diffNorm = (x: Float64Array, y: Float64Array): number => {
+    let s = 0;
+    for (let i = 0; i < x.length; i += 1) {
+      const d = x[i] - y[i];
+      s += d * d;
+    }
+    return Math.sqrt(s);
+  };
+
+  const measureDim = (dim: 2 | 4 | 8 | 16): CayleyDicksonAlgebraStats => {
+    let commSum = 0;
+    let assocSum = 0;
+    let maxMulDrift = 0;
+    for (let t = 0; t < sampleCount; t += 1) {
+      const a = randomUnit(dim);
+      const b = randomUnit(dim);
+      const c = randomUnit(dim);
+      const ab = cayleyDicksonMulRecursive(a, b);
+      const ba = cayleyDicksonMulRecursive(b, a);
+      const ab_c = cayleyDicksonMulRecursive(ab, c);
+      const a_bc = cayleyDicksonMulRecursive(a, cayleyDicksonMulRecursive(b, c));
+      commSum += diffNorm(ab, ba);
+      assocSum += diffNorm(ab_c, a_bc);
+      const mulDrift = Math.abs(l2Norm(ab) - 1);
+      if (mulDrift > maxMulDrift) maxMulDrift = mulDrift;
+    }
+    return {
+      dimension: dim,
+      meanCommutatorNorm: commSum / sampleCount,
+      meanAssociatorNorm: assocSum / sampleCount,
+      maxNormMultiplicationDrift: maxMulDrift
+    };
+  };
+
+  const complex = measureDim(2);
+  const quaternion = measureDim(4);
+  const octonion = measureDim(8);
+  const sedenion = measureDim(16);
+  const moreno = canonicalMorenoZeroDivisorPair();
+
+  const passed =
+    complex.meanCommutatorNorm < 1e-12 &&
+    complex.meanAssociatorNorm < 1e-12 &&
+    quaternion.meanCommutatorNorm > 0.5 &&
+    quaternion.meanAssociatorNorm < 1e-12 &&
+    octonion.meanCommutatorNorm > 0.5 &&
+    octonion.meanAssociatorNorm > 0.5 &&
+    octonion.maxNormMultiplicationDrift < 1e-12 &&
+    sedenion.meanCommutatorNorm > 0.5 &&
+    sedenion.meanAssociatorNorm > 0.5 &&
+    moreno.productNorm < 1e-15;
+
+  return {
+    complex,
+    quaternion,
+    octonion,
+    sedenion,
+    canonicalMorenoZeroDivisorNorm: moreno.productNorm,
+    passed
+  };
+}

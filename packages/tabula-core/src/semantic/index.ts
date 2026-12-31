@@ -99,7 +99,10 @@ export {
   SedenionMemoryField,
   UnknownSMFAxisError,
   SMF_DIMENSION,
-  MAX_SMF_WIDTH
+  MAX_SMF_WIDTH,
+  SMF_FUNCTIONAL_AXIS_NAMES,
+  computeAllSMFFunctionalObservables,
+  runSedenionMorenoTunnelAssay
 } from './SedenionMemoryField';
 export type {
   SMFAxisRef,
@@ -109,11 +112,13 @@ export type {
   PrimeActivityOptions,
   SedenionMemoryFieldOptions,
   SMFFunctionalObservables,
+  SMFObservableTelemetryInput,
   SedenionTunnelGateInput,
-  SedenionTunnelReport
+  SedenionTunnelReport,
+  SedenionMorenoAssayResult
 } from './SedenionMemoryField';
 
-// Phase 11B & 11C: 8D Octonion composition, Montague p<q stratification, & 16D Sedenion zero-divisor algebra
+// Phase 11B & 11C: 8D Octonion composition, Montague p<q stratification, & 16D Sedenion zero-divisor / S^15 geodesic algebra
 export {
   octonionIdentity,
   octonionConjugate,
@@ -130,11 +135,75 @@ export {
   composeOctonionPhrase,
   octonionBornSimilarity,
   hilbertPolyaPrimeWeight,
+  sedenionIdentity,
+  sedenionNorm,
+  sedenionNormalize,
   sedenionConjugate,
   sedenionMultiply,
+  sedenionCommutatorNorm,
+  sedenionAssociatorNorm,
+  canonicalMorenoZeroDivisorPair,
+  sphereGeodesicSlerp,
+  s15GeodesicSlerp,
+  s15GeodesicDistance,
+  runCayleyDicksonAlgebraAssay,
   SEDENION_ZERO_DIVISOR_BANK
 } from './OctonionComposition';
-export type { Octonion, Sedenion } from './OctonionComposition';
+export type {
+  Octonion,
+  Sedenion,
+  CanonicalMorenoZeroDivisorWitness,
+  GeodesicSlerpOptions,
+  CayleyDicksonAlgebraStats,
+  CayleyDicksonAssayResult
+} from './OctonionComposition';
+
+// Confluent Prime Semantic Calculi (P036, P037, P038, P039)
+export {
+  isPrime,
+  nextPrimeAtLeast,
+  primeNoun,
+  primeModifier,
+  primeFuse,
+  termMeasure,
+  termLowerBound,
+  inflationaryPrimeApply,
+  isWellFormedPrimeTerm,
+  serializePrimeTerm,
+  oneStepPrimeReductions,
+  reducePrimeTermStep,
+  evaluatePrimeTerm,
+  verifyPrimeTermConfluence,
+  evaluateDiscourseSequence,
+  discoursePrefixEntails,
+  triadTwistDegrees,
+  enumerateTriadicFusionRoutes,
+  canonical108Triad,
+  verifyTriadicSeedClosure,
+  MOD30_COPRIME_RESIDUES,
+  MOD30_MATRIX_PRIMES,
+  TWIST_MODE_WEIGHTS,
+  MOD30_LETTER_TABLE,
+  isExactPadicTwistClosed,
+  isApproxTwistClosed,
+  parseMod30Word,
+  mod30LetterRotor,
+  foldPrimeModeSequenceToSedenion,
+  foldMod30WordToSedenion,
+  sedenionSemanticDistance
+} from './PrimeSemanticCalculus';
+export type {
+  PrimeTerm,
+  PrimeEvaluationResult,
+  PrimeConfluenceReport,
+  TriadicFusionCandidate,
+  CanonicalTriadSelection,
+  TriadicSeedClosureReport,
+  Mod30MatrixPrime,
+  TwistMode,
+  Mod30MatrixLetter,
+  Mod30ParseResult
+} from './PrimeSemanticCalculus';
 
 // Signed random projection (the SMF imprint's JL sketch)
 export { SignedRandomProjection, mulberry32 } from './SketchProjection';

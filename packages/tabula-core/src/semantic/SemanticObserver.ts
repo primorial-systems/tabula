@@ -44,7 +44,13 @@ import {
   type PrimeOscillatorSnapshot
 } from './PrimeOscillatorField';
 import type { HebbianOptions } from './HebbianCoupling';
-import { SedenionMemoryField, SMF_DIMENSION, MAX_SMF_WIDTH } from './SedenionMemoryField';
+import {
+  SedenionMemoryField,
+  SMF_DIMENSION,
+  MAX_SMF_WIDTH,
+  computeAllSMFFunctionalObservables,
+  type SMFFunctionalObservables
+} from './SedenionMemoryField';
 import { SlowContextField } from './SlowContextField';
 import { SMF_AXES, type SMFAxisIndex } from '../common/types';
 import { HolographicMemory } from './HolographicMemory';
@@ -324,6 +330,16 @@ export interface SemanticObserverOptions {
    */
   smfImprintWeighting?: 'floor' | 'linear';
   /**
+   * P034 SMF update mode for the primary `smf` field:
+   *   · 'prime-activity' (default): JL-projected oscillator sketch (preserves
+   *     exact retrieval benchmarks & `smfMomentImprint` behavior).
+   *   · 'functional-16': updates the 16 functional SMF axes directly via
+   *     Hurwitz-safe `S^15` geodesic SLERP (`computeAllSMFFunctionalObservables`).
+   * Note: `getFunctionalMemoryField()` always tracks all 16 functional axes
+   * regardless of this setting.
+   */
+  smfUpdateMode?: 'prime-activity' | 'functional-16';
+  /**
    * H6 (Phase 23, EXPERIMENT — default off): Hebbian coupling in the
    * oscillator field. Coherent moments potentiate a sparse, bounded,
    * decaying pairwise coupling between their co-excited winners. See
@@ -463,6 +479,20 @@ export class SemanticObserver implements Initializable {
 
   private readonly field: PrimeOscillatorField;
   private readonly smf: SedenionMemoryField;
+  private readonly functionalSmf: SedenionMemoryField;
+  private lastFunctionalObservables: Required<SMFFunctionalObservables> =
+    computeAllSMFFunctionalObservables();
+  private previousFieldEntropy: number | null = null;
+  private identityAttractorPhases: number[] | null = null;
+  private constituencyDepth = 0;
+  private maxConstituencyDepth = 8;
+  private actionSuccessEma = 0.5;
+  private calibrationScore = 1;
+  private affiliativeAlignment = 0.5;
+  private novelAttractorEma = 0;
+  private safetyPassEma = 1;
+  private storesSinceLastTick = 0;
+  private functionalSmfDirty = false;
   /**
    * E.2 (§6.2): the slow context accumulator (null = flag off, the control).
    * Constructed from the raw options so OFF stays distinguishable from ON.
@@ -560,6 +590,7 @@ export class SemanticObserver implements Initializable {
       winnerTakeAll: options.winnerTakeAll ?? 0,
       smfMomentImprint: options.smfMomentImprint ?? false,
       smfImprintWeighting: options.smfImprintWeighting ?? 'floor',
+      smfUpdateMode: options.smfUpdateMode ?? 'prime-activity',
       safety: options.safety
     };
 
@@ -673,6 +704,7 @@ export class SemanticObserver implements Initializable {
       projectionSeed: options.smfProjectionSeed,
       projectionDensity: options.smfProjectionDensity
     });
+    this.functionalSmf = SedenionMemoryField.identity({ width: SMF_DIMENSION });
 
     // E.2 (§6.2): the slow context lives in the SAME sketch space as the
     // SMF (same width, same projection), so the recall-cue blend is a
@@ -955,27 +987,16 @@ export class SemanticObserver implements Initializable {
     const amplitudes = this.memoryPatternAmplitudes(state);
     const trace = this.memory.store(content, this.smf.clone(), this.field.primes, {
       amplitudes,
-      // W1: the compact bank stores the moment's phase configuration (state.phases
-      // is indexed by oscillator = by basis prime, exactly the alignment
-      // `trace.primes` — the full basis — expects). The full bank encodes
-      // phases into its holographic pattern only when the caller provides
-      // them; it does not, so its behavior is unchanged.
       ...(this.momentPhasesInRetrieval ? { phases: state.phases } : {}),
-      // §4.2: the co-rotating frame's inputs ride with the phases — the
-      // OSCILLATOR clock at store (t) and the basis-aligned natural
-      // frequencies (ω_i). The clock is the FIELD's simulated time (`state.
-      // time`, accumulated since the last settle), not the observer's total
-      // elapsed: `settleField()` restarts every oscillator phase from 0
-      // together with the field clock, so the field clock is the coordinate
-      // in which φ = ω·t absent coupling — with the observer clock the
-      // co-rotation would reintroduce a per-lesson offset and the frame
-      // would measure proximity again. Banks that do not consume the fields
-      // ignore them.
       ...(this.momentPhasesInRetrieval
         ? { simTime: state.time, phaseFrequencies: this.field.frequencies }
         : {}),
       ...(options.metadata !== undefined ? { metadata: options.metadata } : {})
     });
+    this.storesSinceLastTick += 1;
+    if (options.metadata?.identity === true || this.identityAttractorPhases === null) {
+      this.identityAttractorPhases = [...state.phases];
+    }
     this.signals.push({
       kind: 'memory',
       at: Date.now(),
@@ -1129,6 +1150,12 @@ export class SemanticObserver implements Initializable {
     // any mutation and the rollback is skipped.
     let fieldSnapshot: PrimeOscillatorSnapshot | null = null;
     let smfSnapshot: number[] | null = null;
+    let functionalSmfSnapshot: SedenionMemoryField | null = null;
+    let lastFunctionalObsSnapshot: Required<SMFFunctionalObservables> | null = null;
+    let previousFieldEntropySnapshot: number | null = null;
+    let novelAttractorEmaSnapshot = 0;
+    let safetyPassEmaSnapshot = 1;
+    let storesSinceLastTickSnapshot = 0;
     let hologramSnapshot: HolographicMemory | null = null;
     let previousHologramSnapshot: HolographicMemory | null = null;
     let tickCountSnapshot = 0;
@@ -1148,8 +1175,15 @@ export class SemanticObserver implements Initializable {
         throw new Error(`SemanticObserver.tick requires a positive finite dt, got ${String(step)}`);
       }
 
+      const trackFunctionalSmf = !this.skipWideSmfProjection || this.options.smfUpdateMode === 'functional-16';
       fieldSnapshot = this.field.snapshot();
       smfSnapshot = this.skipWideSmfProjection ? null : this.smf.toArray();
+      functionalSmfSnapshot = trackFunctionalSmf ? this.functionalSmf.clone() : null;
+      lastFunctionalObsSnapshot = trackFunctionalSmf ? { ...this.lastFunctionalObservables } : null;
+      previousFieldEntropySnapshot = this.previousFieldEntropy;
+      novelAttractorEmaSnapshot = this.novelAttractorEma;
+      safetyPassEmaSnapshot = this.safetyPassEma;
+      storesSinceLastTickSnapshot = this.storesSinceLastTick;
       hologramSnapshot = this.lazyCompactHologram ? null : this.hologram.clone();
       previousHologramSnapshot = this.lazyCompactHologram ? null : this.previousHologram;
       tickCountSnapshot = this.tickCount;
@@ -1217,6 +1251,57 @@ export class SemanticObserver implements Initializable {
         fieldEnergy
       });
       this.lastSafety = safety;
+
+      // 4b. Compute all 16 functional SMF observables (`P034` Table 1) and
+      //     geodesically update the 16-D functional SMF on `S^15` (lazy in
+      //     compact `smfWeight: 0` fast-path unless `smfUpdateMode === 'functional-16'`).
+      const novelSignal = Math.min(1, this.storesSinceLastTick);
+      this.novelAttractorEma = 0.85 * this.novelAttractorEma + 0.15 * novelSignal;
+      this.storesSinceLastTick = 0;
+      this.safetyPassEma = 0.9 * this.safetyPassEma + 0.1 * (safety.allowed ? 1 : 0);
+
+      if (trackFunctionalSmf) {
+        const maxFieldEntropy = Math.max(1e-6, Math.log2(Math.max(2, this.options.primeCount)));
+        const prevSmfArr = this.functionalSmf.toArray();
+        const prevEntropy = this.previousFieldEntropy;
+        this.previousFieldEntropy = metrics.entropy;
+
+        const functionalObs = computeAllSMFFunctionalObservables({
+          fieldState: state,
+          coherence: metrics.coherence,
+          identityPhases: this.identityAttractorPhases ?? undefined,
+          compositionDepth: this.constituencyDepth,
+          maxCompositionDepth: this.maxConstituencyDepth,
+          stateTransformRate: Math.min(1, Math.abs(metrics.orderParameter - (this.previousCoherence ?? metrics.orderParameter)) * 2 + (prevSmfArr[0] ? Math.abs(metrics.coherence - prevSmfArr[0]) : 0)),
+          currentEntropy: metrics.entropy,
+          previousEntropy: prevEntropy ?? metrics.entropy,
+          targetEntropy: 0.35 * maxFieldEntropy,
+          maxEntropy: maxFieldEntropy,
+          dt: step,
+          totalPrimeCount: this.options.primeCount,
+          novelAttractorRate: this.novelAttractorEma,
+          calibrationScore: this.calibrationScore,
+          crossBoundaryAlignment: this.affiliativeAlignment,
+          actionSuccessEma: this.actionSuccessEma,
+          tickRate: this.elapsed + step > 0 ? (this.momentCount + (metrics.coherence > this.momentThreshold ? 1 : 0)) / (this.elapsed + step) : 0,
+          maxTickRate: 2.0,
+          broadcastPassRate: this.safetyPassEma
+        });
+        this.lastFunctionalObservables = functionalObs;
+        this.functionalSmf.updateFromFunctionalObservables(functionalObs, {
+          learningRate: 0.35,
+          geodesic: true
+        });
+        this.functionalSmfDirty = false;
+        if (this.options.smfUpdateMode === 'functional-16' && !this.skipWideSmfProjection) {
+          this.smf.updateFromFunctionalObservables(functionalObs, {
+            learningRate: 0.35,
+            geodesic: true
+          });
+        }
+      } else {
+        this.functionalSmfDirty = true;
+      }
 
       // 5. Moment detection. Two criteria, one rising-edge contract:
       //    'global-R'       — coherence CROSSES momentThreshold going up.
@@ -1315,6 +1400,12 @@ export class SemanticObserver implements Initializable {
       if (fieldSnapshot && smfSnapshot && hologramSnapshot) {
         this.field.restore(fieldSnapshot);
         for (let i = 0; i < smfSnapshot.length; i++) this.smf.set(i, smfSnapshot[i]);
+        if (functionalSmfSnapshot) this.functionalSmf.restoreFrom(functionalSmfSnapshot);
+        if (lastFunctionalObsSnapshot) this.lastFunctionalObservables = lastFunctionalObsSnapshot;
+        this.previousFieldEntropy = previousFieldEntropySnapshot;
+        this.novelAttractorEma = novelAttractorEmaSnapshot;
+        this.safetyPassEma = safetyPassEmaSnapshot;
+        this.storesSinceLastTick = storesSinceLastTickSnapshot;
         this.hologram = hologramSnapshot;
         this.previousHologram = previousHologramSnapshot;
         this.tickCount = tickCountSnapshot;
@@ -1327,6 +1418,13 @@ export class SemanticObserver implements Initializable {
         this.lastMomentId = lastMomentIdSnapshot;
         this.lastSafety = lastSafetySnapshot;
         this.smfNeedsMomentImprint = smfMomentImprintSnapshot;
+      } else if (functionalSmfSnapshot) {
+        this.functionalSmf.restoreFrom(functionalSmfSnapshot);
+        if (lastFunctionalObsSnapshot) this.lastFunctionalObservables = lastFunctionalObsSnapshot;
+        this.previousFieldEntropy = previousFieldEntropySnapshot;
+        this.novelAttractorEma = novelAttractorEmaSnapshot;
+        this.safetyPassEma = safetyPassEmaSnapshot;
+        this.storesSinceLastTick = storesSinceLastTickSnapshot;
       }
 
       const error = err instanceof Error ? err : new Error(String(err));
@@ -1651,6 +1749,90 @@ export class SemanticObserver implements Initializable {
     return this.safety;
   }
 
+  private syncLazyFunctionalSmf(): void {
+    if (!this.functionalSmfDirty || !this.initialized) return;
+    const state = this.field.getState();
+    const metrics = this.field.getMetrics();
+    const maxFieldEntropy = Math.max(1e-6, Math.log2(Math.max(2, this.options.primeCount)));
+    const prevEntropy = this.previousFieldEntropy;
+    this.previousFieldEntropy = metrics.entropy;
+    const obs = computeAllSMFFunctionalObservables({
+      fieldState: state,
+      coherence: metrics.coherence,
+      identityPhases: this.identityAttractorPhases ?? undefined,
+      compositionDepth: this.constituencyDepth,
+      maxCompositionDepth: this.maxConstituencyDepth,
+      stateTransformRate: 0,
+      currentEntropy: metrics.entropy,
+      previousEntropy: prevEntropy ?? metrics.entropy,
+      targetEntropy: 0.35 * maxFieldEntropy,
+      maxEntropy: maxFieldEntropy,
+      dt: this.options.dt,
+      totalPrimeCount: this.options.primeCount,
+      novelAttractorRate: this.novelAttractorEma,
+      calibrationScore: this.calibrationScore,
+      crossBoundaryAlignment: this.affiliativeAlignment,
+      actionSuccessEma: this.actionSuccessEma,
+      tickRate: this.elapsed > 0 ? this.momentCount / this.elapsed : 0,
+      maxTickRate: 2.0,
+      broadcastPassRate: this.safetyPassEma
+    });
+    this.lastFunctionalObservables = obs;
+    this.functionalSmf.updateFromFunctionalObservables(obs, { learningRate: 0.35, geodesic: true });
+    this.functionalSmfDirty = false;
+  }
+
+  /**
+   * 16-D functional Sedenion Memory Field updated on every tick across all
+   * 16 `P034` Table 1 observables via Hurwitz-safe `S^15` geodesic SLERP.
+   */
+  getFunctionalMemoryField(): SedenionMemoryField {
+    this.syncLazyFunctionalSmf();
+    return this.functionalSmf.clone();
+  }
+
+  /** Latest computed values for all 16 functional SMF observables (`P034` Table 1). */
+  getLastFunctionalObservables(): Required<SMFFunctionalObservables> {
+    this.syncLazyFunctionalSmf();
+    return { ...this.lastFunctionalObservables };
+  }
+
+  /** Record action / recall success feedback for SMF axis 12 (`efficacy`). */
+  recordActionOutcome(succeeded: boolean, emaAlpha = 0.2): number {
+    const a = clampRange(emaAlpha, 0, 1);
+    this.actionSuccessEma = (1 - a) * this.actionSuccessEma + a * (succeeded ? 1 : 0);
+    return this.actionSuccessEma;
+  }
+
+  /** Record calibrated prediction feedback for SMF axis 10 (`calibration = 1 - ECE`). */
+  recordCalibrationOutcome(predictedConfidence: number, succeeded: boolean, emaAlpha = 0.2): number {
+    const conf = clampRange(predictedConfidence, 0, 1);
+    const err = Math.abs(conf - (succeeded ? 1 : 0));
+    const a = clampRange(emaAlpha, 0, 1);
+    this.calibrationScore = (1 - a) * this.calibrationScore + a * (1 - err);
+    return this.calibrationScore;
+  }
+
+  /** Record cross-boundary alignment feedback for SMF axis 11 (`affiliative_valence`). */
+  recordAffiliativeAlignment(alignmentScore: number, emaAlpha = 0.25): number {
+    const s = clampRange(alignmentScore, 0, 1);
+    const a = clampRange(emaAlpha, 0, 1);
+    this.affiliativeAlignment = (1 - a) * this.affiliativeAlignment + a * s;
+    return this.affiliativeAlignment;
+  }
+
+  /** Update active composition nesting depth for SMF axis 3 (`constituency_depth`). */
+  setConstituencyDepth(depth: number, maxDepth = 8): void {
+    if (!Number.isFinite(depth) || depth < 0) {
+      throw new NonFiniteValueError('constituencyDepth', depth);
+    }
+    if (!Number.isFinite(maxDepth) || maxDepth < 1) {
+      throw new NonFiniteValueError('maxConstituencyDepth', maxDepth);
+    }
+    this.constituencyDepth = depth;
+    this.maxConstituencyDepth = maxDepth;
+  }
+
   /** The active moment threshold. */
   getMomentThreshold(): number {
     return this.momentThreshold;
@@ -1687,6 +1869,17 @@ export class SemanticObserver implements Initializable {
     if (this.slowContext !== null) this.slowContext.reset();
     this.smf.set(0, 1);
     for (let i = 1; i < this.smf.width; i++) this.smf.set(i, 0);
+    this.functionalSmf.restoreFrom(SedenionMemoryField.identity({ width: SMF_DIMENSION }));
+    this.lastFunctionalObservables = computeAllSMFFunctionalObservables();
+    this.previousFieldEntropy = null;
+    this.identityAttractorPhases = null;
+    this.constituencyDepth = 0;
+    this.actionSuccessEma = 0.5;
+    this.calibrationScore = 1;
+    this.affiliativeAlignment = 0.5;
+    this.novelAttractorEma = 0;
+    this.safetyPassEma = 1;
+    this.storesSinceLastTick = 0;
     this.hologram.clear();
     this.previousHologram = null;
     this.memory.clear();
