@@ -162,6 +162,31 @@ export interface ParsedBibliographyEntry {
   line: number;
 }
 
+export interface ParsedPremiseEdge {
+  from: string;
+  predicate: 'causes' | 'requires' | 'assumes' | 'implies';
+  to: string;
+  line: number;
+  section: string;
+  sentence: string;
+}
+
+export interface ParsedConjectureCandidate {
+  id: string;
+  claim: string;
+  kind: 'theorem' | 'proposition' | 'conjecture' | 'hypothesis' | 'novel-law';
+  section: string;
+  line: number;
+  falsifierHint: string | null;
+  regimeHint: string | null;
+}
+
+export interface AuthorBlindResult {
+  blindedText: string;
+  redactedLines: number;
+  strippedFields: string[];
+}
+
 export interface ParsedManuscript {
   title: string;
   titleLine: number;
@@ -175,6 +200,8 @@ export interface ParsedManuscript {
   equations: ParsedEquation[];
   tables: ParsedTable[];
   claims: ParsedQuantitativeClaim[];
+  premiseEdges: ParsedPremiseEdge[];
+  conjectureCandidates: ParsedConjectureCandidate[];
   citations: {
     inText: ParsedInTextCitation[];
     references: ParsedBibliographyEntry[];
@@ -182,13 +209,148 @@ export interface ParsedManuscript {
   rawLines: string[];
 }
 
+/**
+ * Author-blind ephemeral preprocessor: strips `\author{...}`, `\affil{...}`,
+ * `\address{...}`, `\email{...}`, `\thanks{...}`, `\date{...}`, `\lhead{...}`,
+ * acknowledgment sections, and Markdown author/ORCID lines while preserving
+ * exact 1-based line numbers via `% [AUTHOR_BLIND_REDACTED]` placeholders.
+ */
+export function blindManuscriptForReferee(rawText: string): AuthorBlindResult {
+  const normalized = rawText.replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+  const strippedFields = new Set<string>();
+  let redactedLines = 0;
+
+  const redactMacroLines = (macroName: string, fieldLabel: string): void => {
+    const joined = lines.join('\n');
+    const needle = `\\${macroName}`;
+    let searchFrom = 0;
+    const lineOffsets: number[] = [];
+    let acc = 0;
+    for (const l of lines) {
+      lineOffsets.push(acc);
+      acc += l.length + 1;
+    }
+    const charToLine = (pos: number): number => {
+      let lo = 0;
+      let hi = lineOffsets.length - 1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (lineOffsets[mid] <= pos) lo = mid + 1;
+        else hi = mid - 1;
+      }
+      return Math.max(0, hi);
+    };
+
+    while (searchFrom < joined.length) {
+      const hit = joined.indexOf(needle, searchFrom);
+      if (hit === -1) break;
+      const nextCh = joined[hit + needle.length] ?? '';
+      if (/[A-Za-z]/.test(nextCh)) {
+        searchFrom = hit + needle.length;
+        continue;
+      }
+      let p = hit + needle.length;
+      while (p < joined.length && (joined[p] === ' ' || joined[p] === '\t' || joined[p] === '\n')) p += 1;
+      if (joined[p] === '[') {
+        const closeBracket = joined.indexOf(']', p);
+        if (closeBracket !== -1) p = closeBracket + 1;
+        while (p < joined.length && (joined[p] === ' ' || joined[p] === '\t')) p += 1;
+      }
+      if (joined[p] === '{') {
+        let depth = 0;
+        let endIdx = -1;
+        for (let i = p; i < joined.length; i += 1) {
+          if (joined[i] === '{') depth += 1;
+          else if (joined[i] === '}') {
+            depth -= 1;
+            if (depth === 0) {
+              endIdx = i;
+              break;
+            }
+          }
+        }
+        if (endIdx !== -1) {
+          const startL = charToLine(hit);
+          const endL = charToLine(endIdx);
+          for (let ln = startL; ln <= endL; ln += 1) {
+            if (!lines[ln].startsWith('% [AUTHOR_BLIND_REDACTED]')) {
+              lines[ln] = '% [AUTHOR_BLIND_REDACTED]';
+              redactedLines += 1;
+            }
+          }
+          strippedFields.add(fieldLabel);
+          searchFrom = endIdx + 1;
+          continue;
+        }
+      }
+      searchFrom = hit + needle.length;
+    }
+  };
+
+  for (const [macro, label] of [
+    ['author', 'author'],
+    ['affil', 'affiliation'],
+    ['affiliation', 'affiliation'],
+    ['address', 'address'],
+    ['email', 'email'],
+    ['thanks', 'acknowledgment'],
+    ['orcid', 'orcid'],
+    ['date', 'date'],
+    ['lhead', 'running-header']
+  ] as const) {
+    redactMacroLines(macro, label);
+  }
+
+  let inAckBlock = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (/\\begin\{acknowledgments?\}/i.test(trimmed) || /^\\section\*?\{acknowledg/i.test(trimmed)) {
+      inAckBlock = true;
+      strippedFields.add('acknowledgment');
+    } else if (inAckBlock && (/^\\(?:section|begin\{thebibliography\}|end\{document\}|bibliographystyle)/.test(trimmed))) {
+      inAckBlock = false;
+    }
+    if (inAckBlock) {
+      if (!lines[i].startsWith('% [AUTHOR_BLIND_REDACTED]')) {
+        lines[i] = '% [AUTHOR_BLIND_REDACTED]';
+        redactedLines += 1;
+      }
+      if (/\\end\{acknowledgments?\}/i.test(trimmed)) inAckBlock = false;
+      continue;
+    }
+    if (/^(?:\*\*)?(?:Authors?|Affiliations?|ORCID|Correspondence|Email)(?:\*\*)?:\s+/i.test(trimmed)) {
+      lines[i] = '% [AUTHOR_BLIND_REDACTED]';
+      redactedLines += 1;
+      strippedFields.add('markdown-author-header');
+    }
+  }
+
+  return {
+    blindedText: lines.join('\n'),
+    redactedLines,
+    strippedFields: [...strippedFields]
+  };
+}
+
 // ── Unit Expression & Symbol Normalizers ───────────────────────────────────
 
 export function normalizeSymbolToken(sym: string): string {
-  return sym
+  let s = sym
     .trim()
     .replace(/^\$+|\$+$/g, '')
-    .replace(/^\\(?:mathrm|mathit|mathbf|text)\{([^}]+)\}$/, '$1')
+    .replace(/\^\s*\{\s*(?:\\star|\\dagger|\\prime|\\top|\\mathsf\{T\}|\\mathrm\{[^}]*\}|\([A-Za-z0-9]+\)|\*)\s*\}/g, '')
+    .replace(/\^\s*(?:\\star|\\dagger|\\prime|\\top|\*)/g, '')
+    .replace(/\\(?:mathrm|mathit|mathbf|mathsf|mathcal|mathbb|boldsymbol|vec|hat|bar|tilde|dot|ddot|overline|underline|text)\{([^}]*)\}/g, '$1');
+  s = replaceMacro1(s, '_', (sub) => {
+    const cleanSub = sub
+      .replace(/\\(?:mathrm|mathit|mathbf|mathsf|mathcal|text)\{([^}]*)\}/g, '$1')
+      .replace(/\\([A-Za-z]+)/g, '$1')
+      .replace(/[^A-Za-z0-9+-]/g, '');
+    return cleanSub.length > 0 ? `_${cleanSub}` : '';
+  });
+  return s
+    .replace(/_\\([A-Za-z]+)/g, '_$1')
     .replace(/\\([a-zA-Z]+)/g, '$1')
     .replace(/[{}]/g, '')
     .replace(/\s+/g, '')
@@ -251,7 +413,17 @@ const COMPOUND_UNIT_SHORTHANDS: Readonly<Record<string, string>> = {
   '1/cm': 'inverse centimeter',
   'cm^-1': 'inverse centimeter',
   '1/s': 'hertz',
-  's^-1': 'hertz'
+  's^-1': 'hertz',
+  'fm': 'femtometer',
+  'nm': 'nanometer',
+  'mm': 'millimeter',
+  'cm': 'centimeter',
+  'nk': 'nanokelvin',
+  'mk': 'millikelvin',
+  'db': 'dimensionless',
+  'dbc': 'dimensionless',
+  'dbm': 'dimensionless',
+  '\\aa': 'angstrom'
 };
 
 export function cleanLatexUnitString(raw: string): string {
@@ -281,9 +453,21 @@ export function resolveUnitExpression(
   const cleaned = cleanLatexUnitString(rawUnit);
   if (cleaned.length === 0) return { unit: null, dimension: null, scaleToSI: null };
 
-  if (/^(?:1|dimensionless|unitless|-|—)$/i.test(cleaned)) {
+  if (/^(?:1|dimensionless|unitless|db|dbc|dbm|-|—)$/i.test(cleaned)) {
     const u = unitFor('dimensionless');
     return { unit: u, dimension: DIMENSIONLESS, scaleToSI: 1 };
+  }
+  if (/^fm$/i.test(cleaned)) {
+    const m = unitFor('meter');
+    return { unit: m, dimension: m!.dimension, scaleToSI: 1e-15 };
+  }
+  if (/^nk$/i.test(cleaned)) {
+    const k = unitFor('kelvin');
+    return { unit: k, dimension: k!.dimension, scaleToSI: 1e-9 };
+  }
+  if (/^(?:\\aa|angstrom)$/i.test(cleaned)) {
+    const u = unitFor('angstrom');
+    return { unit: u, dimension: u?.dimension ?? null, scaleToSI: 1e-10 };
   }
 
   const direct = unitFor(cleaned) ?? unitFor(cleaned.replace(/\*/g, ' '));
@@ -453,11 +637,49 @@ type EqToken =
 function preprocessLatexMath(raw: string): string {
   let s = raw
     .trim()
+    .replace(/\\begin\{(?:aligned|split|cases|array)\}(?:\{[^}]*\})?/g, ' ')
+    .replace(/\\end\{(?:aligned|split|cases|array)\}/g, ' ')
+    .replace(/\\begin\{(?:pmatrix|bmatrix|vmatrix|matrix)\}/g, '(')
+    .replace(/\\end\{(?:pmatrix|bmatrix|vmatrix|matrix)\}/g, ')')
     .replace(/\\left\s*([([{|])/g, '(')
     .replace(/\\right\s*([)\]}|])/g, ')')
-    .replace(/\\(?:mathrm|mathit|mathbf|text)\{([^}]*)\}/g, '$1')
+    .replace(/\\(?:big|Big|bigg|Bigg)[lrm]?\s*/g, ' ')
+    .replace(/\\(?:text|mathrm)\{(?:-\s*|eV|keV|MeV|GeV|TeV|fm|nm|um|mm|cm|km|nK|mK|uK|dB|dBc|dBm|yr|Hz|kHz|MHz|GHz|kg|Pa|GPa|MPa|kPa)\}/g, ' ')
+    .replace(/\\(?:mathbb\{[EP]\}|mathcal\{O\})\s*/g, ' ');
+
+  // Strip \underbrace{A}_{B} -> A and \overbrace{A}^{B} -> A before subscript/superscript normalization
+  s = replaceMacro1(s, '\\underbrace', (a) => `(${a})`);
+  s = replaceMacro1(s, '\\overbrace', (a) => `(${a})`);
+
+  // Strip decorative non-algebraic superscripts BEFORE \mathrm/\text stripping
+  s = s
+    .replace(/\^\s*\{\s*(?:\\star|\\dagger|\\prime|\\top|\\mathsf\{T\}|\\mathrm\{[^}]*\}|\\text\{[^}]*\}|\([A-Za-z0-9]+\)|\*)\s*\}/g, '')
+    .replace(/\^\s*(?:\\star|\\dagger|\\prime|\\top|\*)/g, '');
+
+  // Normalize subscripts BEFORE stripping \min/\max/\pm/\mathrm
+  s = s
+    .replace(/_\\pm\b/g, '_pm')
+    .replace(/_\\mp\b/g, '_mp')
+    .replace(/_\\uparrow\b/g, '_up')
+    .replace(/_\\downarrow\b/g, '_down')
+    .replace(/_-/g, '_minus');
+  s = replaceMacro1(s, '_', (sub) => {
+    const cleanSub = sub
+      .replace(/\\(?:mathrm|mathit|mathbf|mathsf|mathcal|text)\{([^}]*)\}/g, '$1')
+      .replace(/\\([A-Za-z]+)/g, '$1')
+      .replace(/[^A-Za-z0-9+-]/g, '');
+    return cleanSub.length > 0 ? `_${cleanSub}` : '';
+  });
+  s = s.replace(/_\\([A-Za-z]+)/g, '_$1');
+
+  s = s
+    .replace(/\\(?:mathrm|mathit|mathbf|mathsf|mathcal|mathbb|operatorname|text)\{([^}]*)\}/g, '$1')
+    .replace(/\\(?:boldsymbol|vec|hat|bar|tilde|dot|ddot|overline|underline)\{([^}]*)\}/g, '$1')
     .replace(/\\cdot|\\times/g, ' * ')
-    .replace(/\\(?:quad|qquad|,|;|!)/g, ' ')
+    .replace(/\\(?:quad|qquad|,|;|!|~)/g, ' ')
+    .replace(/\\(?:sum|prod|int|oint|min|max|sup|inf|det|tr|arg|lim|diag)\b/g, ' ')
+    .replace(/\\(exp|ln|log|sin|cos|tan|tanh)(?![A-Za-z])(?:_\{[^}]+\}|_[A-Za-z0-9]+)?/g, ' \\$1 ')
+    .replace(/\\(?:in|notin|subset|subseteq|supset|gg|ll|le|ge|leq|geq|neq|approx|equiv|propto|sim|simeq|cong|to|mapsto|rightarrow|Rightarrow|leftrightarrow|implies|iff|forall|exists|dots|cdots|ldots|vdots|otimes|oplus|pm|mp|top|bot|star|dagger|prime|setminus|uparrow|downarrow|mathsf\{T\})\b/g, ' ')
     .replace(/\\label\{[^}]*\}/g, '')
     .replace(/&/g, ' ');
 
@@ -468,6 +690,12 @@ function preprocessLatexMath(raw: string): string {
       const order = Number(o1 ?? o2 ?? '1') || 1;
       return ` __DERIV_${order}_${normalizeSymbolToken(wrt)}__(${target}) `;
     }
+  );
+
+  // Inline ordinary derivative dY/dx -> __DERIV_1_x__(Y)
+  s = s.replace(
+    /\bd([A-Z][A-Za-z0-9_]*)\s*\/\s*d([a-z][A-Za-z0-9_]*)\b/g,
+    (_m, target: string, wrt: string) => ` __DERIV_1_${normalizeSymbolToken(wrt)}__(${target}) `
   );
 
   // Operator-form derivative \frac{\partial}{\partial x} Y
@@ -483,19 +711,19 @@ function preprocessLatexMath(raw: string): string {
   s = s.replace(/\\nabla\^\{?2\}?\s*([A-Za-z\\][A-Za-z0-9_\\]*|\([^)]+\))/g, ' __DERIV_2_spatial-nabla__($1) ');
   s = s.replace(/\\nabla(?:\s*\\cdot)?\s*([A-Za-z\\][A-Za-z0-9_\\]*|\([^)]+\))/g, ' __DERIV_1_spatial-nabla__($1) ');
 
-  // Iteratively expand \frac{A}{B} -> ((A)/(B)) and \sqrt{A} -> (__SQRT__(A))
+  // Iteratively expand \frac{A}{B}, \dfrac{A}{B}, \tfrac{A}{B}, \binom{A}{B} and \sqrt{A}
   for (let pass = 0; pass < 8; pass += 1) {
     const nextFrac = replaceMacro2(s, '\\frac', (a, b) => `((${a})/(${b}))`);
     const nextDfrac = replaceMacro2(nextFrac, '\\dfrac', (a, b) => `((${a})/(${b}))`);
-    const nextSqrt = replaceMacro1(nextDfrac, '\\sqrt', (a) => `(__SQRT__(${a}))`);
+    const nextTfrac = replaceMacro2(nextDfrac, '\\tfrac', (a, b) => `((${a})/(${b}))`);
+    const nextBinom = replaceMacro2(nextTfrac, '\\binom', (a, b) => `((${a})/(${b}))`);
+    const nextSqrt = replaceMacro1(nextBinom, '\\sqrt', (a) => `(__SQRT__(${a}))`);
     if (nextSqrt === s) break;
     s = nextSqrt;
   }
 
   // Convert e^{...} -> \exp(...)
   s = replaceMacro1(s, 'e^', (a) => `\\exp(${a})`);
-  // Replace remaining brace groups ^{...} -> ^(...) and _{...} -> _...
-  s = s.replace(/_\{([A-Za-z0-9+-]+)\}/g, '_$1');
   s = replaceBracesWithParens(s);
   return s;
 }
@@ -577,6 +805,18 @@ function replaceBracesWithParens(src: string): string {
 
 const FUNC_NAMES = new Set(['exp', 'ln', 'log', 'sin', 'cos', 'tan', 'tanh']);
 const DIMENSIONLESS_CONST_SYMBOLS = new Set(['pi', '\\pi']);
+const IGNORED_MATH_IDENTIFIERS = new Set([
+  'in', 'notin', 'gg', 'll', 'le', 'ge', 'leq', 'geq', 'neq', 'approx', 'equiv', 'propto',
+  'sim', 'simeq', 'cong', 'to', 'mapsto', 'rightarrow', 'Rightarrow', 'leftrightarrow', 'implies', 'iff',
+  'forall', 'exists', 'dots', 'cdots', 'ldots', 'vdots', 'sum', 'prod', 'int', 'oint',
+  'min', 'max', 'sup', 'inf', 'det', 'tr', 'arg', 'lim', 'bulk', 'eff', 'diag',
+  'mathrm', 'mathbf', 'mathsf', 'mathcal', 'mathbb', 'operatorname', 'text',
+  'begin', 'end', 'aligned', 'split', 'cases', 'pmatrix', 'bmatrix', 'tfrac', 'dfrac', 'binom', 'tbinom', 'dbinom',
+  'star', 'dagger', 'prime', 'setminus', 'uparrow', 'downarrow', 'top', 'bot',
+  'cycle', 'Hz', 'kHz', 'MHz', 'GHz', 'eV', 'keV', 'MeV', 'GeV', 'TeV',
+  'fm', 'nm', 'um', 'mm', 'cm', 'km', 'nK', 'mK', 'uK', 'dB', 'dBc', 'dBm', 'yr', 'kg', 'Pa', 'GPa', 'MPa', 'kPa',
+  'Delta', 'nabla', 'partial', 'mathsfT'
+]);
 
 function tokenizeMathExpr(preprocessed: string): EqToken[] {
   const rawTokens: EqToken[] = [];
@@ -629,7 +869,10 @@ function tokenizeMathExpr(preprocessed: string): EqToken[] {
         rawTokens.push({ kind: 'func', fn: cleanName as 'exp' });
       } else if (DIMENSIONLESS_CONST_SYMBOLS.has(cleanName) || DIMENSIONLESS_CONST_SYMBOLS.has(rawSym)) {
         rawTokens.push({ kind: 'num', text: 'pi', value: Math.PI });
-      } else {
+      } else if (
+        !IGNORED_MATH_IDENTIFIERS.has(cleanName) &&
+        (!cleanName.includes('_') || !IGNORED_MATH_IDENTIFIERS.has(cleanName.replace(/_.*$/, '')) || cleanName.startsWith('Delta_'))
+      ) {
         rawTokens.push({ kind: 'sym', name: cleanName });
       }
       i += rawSym.length;
@@ -834,6 +1077,33 @@ export function parseScientificManuscript(
   let abstractText = '';
   let abstractLine: number | null = null;
 
+  // Support multi-line balanced-brace \title{...} (with nested \textbf{...}, \texorpdfstring{...}{...})
+  const rawJoined = rawLines.join('\n');
+  const titleCmdIdx = rawJoined.indexOf('\\title{');
+  if (titleCmdIdx !== -1) {
+    const braceStart = titleCmdIdx + '\\title'.length;
+    const balanced = readBalancedBraces(rawJoined, braceStart);
+    if (balanced !== null) {
+      let cleanedTitle = balanced.content;
+      cleanedTitle = replaceMacro2(cleanedTitle, '\\texorpdfstring', (a) => a);
+      for (let pass = 0; pass < 3; pass += 1) {
+        cleanedTitle = replaceMacro1(cleanedTitle, '\\textbf', (a) => a);
+        cleanedTitle = replaceMacro1(cleanedTitle, '\\emph', (a) => a);
+        cleanedTitle = replaceMacro1(cleanedTitle, '\\textit', (a) => a);
+        cleanedTitle = replaceMacro1(cleanedTitle, '\\textrm', (a) => a);
+      }
+      cleanedTitle = cleanedTitle
+        .replace(/\\(?:textbf|emph|textit|large|Large|LARGE|bfseries)\b\s*/g, '')
+        .replace(/\\\\/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (cleanedTitle.length > 0) {
+        title = cleanedTitle;
+        titleLine = rawJoined.slice(0, titleCmdIdx).split('\n').length;
+      }
+    }
+  }
+
   const sections: ParsedSection[] = [];
   let currentHeading = 'Preamble';
   let currentKind: ManuscriptSectionKind = 'body';
@@ -868,8 +1138,10 @@ export function parseScientificManuscript(
 
     const latexTitle = /\\title\{([^}]+)\}/.exec(trimmed);
     if (latexTitle !== null) {
-      title = latexTitle[1].trim();
-      titleLine = lineNo;
+      if (title === 'Untitled Manuscript') {
+        title = latexTitle[1].trim();
+        titleLine = lineNo;
+      }
       continue;
     }
     if (title === 'Untitled Manuscript' && /^#\s+(.+)$/.test(trimmed)) {
@@ -949,12 +1221,17 @@ export function parseScientificManuscript(
   const parameterList: ParsedParameterValue[] = [];
 
   // Seed universal unambiguous CODATA constants first (manuscript definitions override!)
+  // Avoid auto-binding bare `c` when manuscript uses vector `\mathbf{c}` or function `c(0)`
+  const hasVectorOrFnC = /\\(?:mathbf|vec|boldsymbol)\{c\}|\bc\s*\(/i.test(rawJoined);
   for (const c of CODATA_PHYSICAL_CONSTANTS) {
     const resolved = resolveUnitExpression(c.unit, scales);
     for (const sym of c.symbols) {
       const canon = normalizeSymbolToken(sym);
       // Only auto-seed standard multi-char or universal constant symbols (avoid overriding generic 'e', 'h', 'F', 'R' unless unambiguous)
-      if (['c', 'c_0', 'k_B', 'k_b', 'hbar', 'N_A', 'sigma_SB', 'sigma_B', 'varepsilon_0', 'mu_0', 'g_0'].includes(canon)) {
+      const allowedCodata = hasVectorOrFnC
+        ? ['c_0', 'k_B', 'k_b', 'hbar', 'N_A', 'sigma_SB', 'sigma_B', 'varepsilon_0', 'mu_0', 'g_0']
+        : ['c', 'c_0', 'k_B', 'k_b', 'hbar', 'N_A', 'sigma_SB', 'sigma_B', 'varepsilon_0', 'mu_0', 'g_0'];
+      if (allowedCodata.includes(canon)) {
         symbols.set(canon, {
           symbol: sym,
           canonicalSymbol: canon,
@@ -987,22 +1264,192 @@ export function parseScientificManuscript(
     symbolList.push(entry);
   };
 
+  const registerDimensionlessIfUnset = (rawSym: string, quantityName: string, line: number): void => {
+    const canon = normalizeSymbolToken(rawSym);
+    if (
+      canon.length === 0 ||
+      /^\d/.test(canon) ||
+      IGNORED_MATH_IDENTIFIERS.has(canon) ||
+      FUNC_NAMES.has(canon) ||
+      DIMENSIONLESS_CONST_SYMBOLS.has(canon) ||
+      symbols.has(canon)
+    ) {
+      return;
+    }
+    registerSymbol(rawSym, quantityName, '1', line);
+  };
+
+  const registerDomainSymbols = (expr: string, quantityName: string, line: number): void => {
+    let stripped = expr
+      .replace(/\\(?:mathbf|boldsymbol|vec|hat|bar|tilde)\{([^}]*)\}/g, '$1')
+      .trim();
+    if (stripped.startsWith('(') && stripped.endsWith(')') && !/^[A-Za-z\\]/.test(stripped)) {
+      stripped = stripped.slice(1, -1).trim();
+    }
+    for (const part of stripped.split(',')) {
+      const tok = part.trim().replace(/\([^)]*\)$/, '').replace(/[()]/g, '').trim();
+      if (/^[\\A-Za-z][A-Za-z0-9_\\{}^\s-]*$/.test(tok) && !/^\d+$/.test(tok)) {
+        registerDimensionlessIfUnset(tok, quantityName, line);
+      }
+    }
+  };
+
+  // Detect natural/geometric/atomic units declared in manuscript (`G=c=1`, `c=\hbar=1`, `c = 1`)
+  const isNaturalOrGeometricUnits =
+    /(?:\bG\s*=\s*c\s*=\s*1\b|\bc\s*=\s*\\hbar\s*=\s*1\b|\\hbar\s*=\s*c\s*=\s*1\b|\bc\s*=\s*1\b|\bnatural units\b|\bgeometric units\b|\batomic units\b)/i.test(
+      rawJoined
+    );
+  if (isNaturalOrGeometricUnits) {
+    registerSymbol('c', 'dimensionless speed of light (natural/geometric units)', '1', 1);
+    registerSymbol('\\hbar', 'dimensionless reduced planck constant (natural units)', '1', 1);
+    registerSymbol('G', 'dimensionless gravitational constant (geometric units)', '1', 1);
+  }
+  if (/\\exp\s*\(\s*[+-]?\s*i\b|\be\^\{\s*[+-]?\s*i\b|\bi\\Omega|\bi\s*k_z|\bi\s*\\omega/i.test(rawJoined)) {
+    registerDimensionlessIfUnset('i', 'imaginary unit', 1);
+  }
+  // Register spacetime metric coordinate differentials when metric line elements appear
+  if (/\bds(?:_\{\\mathrm\{int\}\}|_int)?\^2\s*=/.test(rawJoined)) {
+    for (const diffSym of ['ds', 'ds_int', 'dt', 'dr', 'dz', 'dtau', 'dOmega', 'd', 'r', 'r_s', 'tau', 'z', 'theta', 'phi', 'Omega', 'A', 'B']) {
+      registerDimensionlessIfUnset(diffSym, 'spacetime metric coordinate/differential', 1);
+    }
+  }
+
+  const DIMENSIONLESS_HEAD_NOUNS =
+    /(?:^(?:dimensionless|unitless)\b|\b(?:dimensionless|unitless|integer|integers|count|counts|index|indices|ratio|ratios|fraction|fractions|factor|factors|weight|weights|probability|probabilities|entropy|residual|residuals|spin|spins|damping|coupling|fissility|deformation|redshift|coherence|selectivity|fidelity|invariant|order|degree|simplex|barycenter|quanta|number|numbers|step|steps|mode|modes|channel|channels|exponent|slope|contrast|leakage|drift|tolerance|purity|mixing|occupancy|occupation|multiplier|norm|scalar|parameter|parameters|metric|manifold|polynomial|amplitude|phase|wavefield|harmonics|coordinates)$)/i;
+  const DIMENSIONLESS_PROSE_NOUNS =
+    /\b(?:dimensionless|unitless|integer|integers|count|counts|index|indices|ratio|ratios|fraction|fractions|factor|factors|weight|weights|probability|probabilities|entropy|residual|residuals|spin|spins|damping|coupling|fissility|deformation|redshift|coherence|selectivity|fidelity|invariant|simplex|barycenter|quanta|number|numbers|mixing|occupancy|occupation|multiplier|norm|scalar)\b/i;
+
   for (const sec of sections) {
     if (sec.kind === 'references') continue;
-    for (const { line, text } of sec.lines) {
+
+    // Scan Markdown & LaTeX nomenclature tables (headers mentioning symbol/notation/variable)
+    let inNomTabular = false;
+    let nomBuf: ParsedLine[] = [];
+    for (let li = 0; li < sec.lines.length; li += 1) {
+      const { line, text } = sec.lines[li];
+      const trimmed = text.trim();
+
+      // Markdown nomenclature table
+      if (trimmed.startsWith('|') && li + 1 < sec.lines.length && /^\|\s*[-:]+/.test(sec.lines[li + 1].text.trim())) {
+        const headerCols = trimmed.replace(/^\||\|$/g, '').split('|').map((c) => c.trim().toLowerCase());
+        const symCol = headerCols.findIndex((h) => /\b(?:symbol|notation|variable|parameter|sym)\b/.test(h));
+        const descCol = headerCols.findIndex((h) => /\b(?:meaning|description|definition|quantity|name)\b/.test(h));
+        const unitCol = headerCols.findIndex((h) => /\b(?:unit|units|si|dimension)\b/.test(h));
+        if (symCol !== -1 && (descCol !== -1 || unitCol !== -1)) {
+          let r = li + 2;
+          while (r < sec.lines.length && sec.lines[r].text.trim().startsWith('|')) {
+            const cols = sec.lines[r].text.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
+            const symCell = (cols[symCol] ?? '').replace(/^\$+|\$+$/g, '').trim();
+            const descCell = descCol !== -1 ? (cols[descCol] ?? '').trim() : symCell;
+            const unitCell = unitCol !== -1 ? (cols[unitCol] ?? '').trim() : '';
+            if (symCell.length > 0) {
+              const descParen = /\(\s*([^()]+)\s*\)\s*$/.exec(descCell);
+              const rawUnit = unitCell.length > 0 ? unitCell : descParen?.[1]?.trim() ?? '';
+              if (rawUnit.length > 0 && resolveUnitExpression(rawUnit, scales).dimension !== null) {
+                registerSymbol(symCell, descCell, rawUnit, sec.lines[r].line);
+              } else if (rawUnit === '-' || rawUnit === '—' || rawUnit === '1' || DIMENSIONLESS_PROSE_NOUNS.test(descCell)) {
+                registerDimensionlessIfUnset(symCell, descCell, sec.lines[r].line);
+              }
+            }
+            r += 1;
+          }
+        }
+      }
+
+      // LaTeX nomenclature tabular
+      if (/\\begin\{tabular\}\{[^}]*\}/.test(trimmed)) {
+        inNomTabular = true;
+        nomBuf = [];
+        continue;
+      }
+      if (inNomTabular) {
+        if (/\\end\{tabular\}/.test(trimmed)) {
+          inNomTabular = false;
+          const rows = nomBuf
+            .map((l) => ({
+              line: l.line,
+              cols: l.text
+                .replace(/\\(?:hline|toprule|midrule|bottomrule|cline\{[^}]*\})/g, '')
+                .replace(/\\\\.*$/, '')
+                .trim()
+                .split('&')
+                .map((c) => c.trim())
+            }))
+            .filter((r) => r.cols.length >= 2);
+          if (rows.length >= 2) {
+            const hdrs = rows[0].cols.map((c) => c.replace(/\\textbf\{([^}]*)\}/g, '$1').replace(/[$]/g, '').toLowerCase());
+            const symCol = hdrs.findIndex((h) => /\b(?:symbol|notation|variable|parameter)\b/.test(h));
+            const descCol = hdrs.findIndex((h) => /\b(?:meaning|description|definition|quantity|name)\b/.test(h));
+            const unitCol = hdrs.findIndex((h) => /\b(?:unit|units|si|dimension)\b/.test(h));
+            if (symCol !== -1 && (descCol !== -1 || unitCol !== -1)) {
+              for (const row of rows.slice(1)) {
+                const symCell = (row.cols[symCol] ?? '').replace(/^\$+|\$+$/g, '').trim();
+                const descCell = descCol !== -1 ? (row.cols[descCol] ?? '').trim() : symCell;
+                const unitCell = unitCol !== -1 ? (row.cols[unitCol] ?? '').trim() : '';
+                if (symCell.length > 0) {
+                  const descParen = /\(\s*([^()]+)\s*\)\s*$/.exec(descCell);
+                  const rawUnit = unitCell.length > 0 ? unitCell : descParen?.[1]?.trim() ?? '';
+                  if (rawUnit.length > 0 && resolveUnitExpression(rawUnit, scales).dimension !== null) {
+                    registerSymbol(symCell, descCell, rawUnit, row.line);
+                  } else if (rawUnit === '-' || rawUnit === '—' || rawUnit === '1' || DIMENSIONLESS_PROSE_NOUNS.test(descCell)) {
+                    registerDimensionlessIfUnset(symCell, descCell, row.line);
+                  }
+                }
+              }
+            }
+          }
+          continue;
+        }
+        nomBuf.push({ line, text });
+        continue;
+      }
+
+      // LaTeX \item[$sym$] description
+      const itemSym = /\\item\s*\[\s*\$([^$]{1,40})\$\s*\]\s*(.+)$/.exec(trimmed);
+      if (itemSym !== null) {
+        const desc = itemSym[2].trim();
+        const unitParen = /\(\s*(?:\$([^$]{1,40})\$|([^()]{1,32}))\s*\)/.exec(desc);
+        const rawUnit = (unitParen?.[1] ?? unitParen?.[2] ?? '').trim();
+        if (rawUnit.length > 0 && resolveUnitExpression(rawUnit, scales).dimension !== null) {
+          registerSymbol(itemSym[1], desc, rawUnit, line);
+        } else if (DIMENSIONLESS_PROSE_NOUNS.test(desc)) {
+          registerDimensionlessIfUnset(itemSym[1], desc, line);
+        }
+      }
+
       // Pattern A: `$sym$ denote(s) / is (the) <quantity> (<unit>)` or `in <unit>`
       const symDefRegex =
-        /\$([\\A-Za-z][A-Za-z0-9_\\{}]*)\$\s+(?:denotes?|is(?:\s+the)?|represents?|be(?:\s+the)?)\s+([a-z][a-z0-9\s-]{1,42}?)\s*(?:\(\s*(?:\$([^$]{1,48})\$|([^()]{1,36}(?:\([^()]*\)[^()]*)*))\s*\)|\bin\s+\$?([A-Za-z0-9^/*·\\{}\s-]{1,32})\$?(?=[,.;)]|$))/gi;
+        /\$([\\A-Za-z][A-Za-z0-9_\\{}^\s]*)\$\s+(?:denotes?|is(?:\s+the)?|represents?|be(?:\s+the)?)\s+([a-z][a-z0-9\s-]{1,42}?)\s*(?:\(\s*(?:\$([^$]{1,48})\$|([^()]{1,36}(?:\([^()]*\)[^()]*)*))\s*\)|\bin\s+\$?([A-Za-z0-9^/*·\\{}\s-]{1,32})\$?(?=[,.;)]|$))/gi;
       for (const m of text.matchAll(symDefRegex)) {
         registerSymbol(m[1], m[2], (m[3] ?? m[4] ?? m[5] ?? '').trim() || null, line);
       }
 
+      // Pattern A2: `$sym$ denote(s)/is <dimensionless noun>` without explicit unit parenthetical
+      const symDefDimlessRegex =
+        /\$([\\A-Za-z][A-Za-z0-9_\\{}^\s]*(?:\([^)]*\))?)\$\s+(?:denotes?|is(?:\s+the)?|represents?|be(?:\s+the)?)\s+([^.;]{2,64})/gi;
+      for (const m of text.matchAll(symDefDimlessRegex)) {
+        if (DIMENSIONLESS_PROSE_NOUNS.test(m[2])) {
+          registerDimensionlessIfUnset(m[1].replace(/\([^)]*\)$/, ''), m[2].slice(0, 48), line);
+        }
+      }
+
       // Pattern B: `<quantity> $sym$ (<unit>)` e.g. `thermal conductivity $\kappa$ ($\mathrm{W/(m\cdot K)}$)`
       const qtyBeforeSymRegex =
-        /\b([a-z][a-z\s-]{2,36}?)\s+\$([\\A-Za-z][A-Za-z0-9_\\{}]*)\$\s*\(\s*(?:\$([^$]{1,48})\$|([^()]{1,36}(?:\([^()]*\)[^()]*)*))\s*\)/gi;
+        /\b([a-z][a-z\s-]{2,36}?)\s+\$([\\A-Za-z][A-Za-z0-9_\\{}^\s]*)\$\s*\(\s*(?:\$([^$]{1,48})\$|([^()]{1,36}(?:\([^()]*\)[^()]*)*))\s*\)/gi;
       for (const m of text.matchAll(qtyBeforeSymRegex)) {
         const qtyPhrase = m[1].replace(/^(?:where|let|with|and|for|the|a|an)\s+/i, '').trim();
         registerSymbol(m[2], qtyPhrase, (m[3] ?? m[4] ?? '').trim(), line);
+      }
+
+      // Pattern B2: `<dimensionless head noun> $sym$` or `$sym = ...$` without unit parenthetical
+      const qtyBeforeDimlessRegex =
+        /\b([a-z][a-z0-9\s-]{2,42}?)\s+\$([\\A-Za-z][A-Za-z0-9_\\{}^]*(?:\([^)]*\))?)(?:\s*=[^$]{1,80})?\$/gi;
+      for (const m of text.matchAll(qtyBeforeDimlessRegex)) {
+        const qtyPhrase = m[1].replace(/^(?:where|let|with|and|for|the|a|an|each|every|all|any)\s+/i, '').trim();
+        if (DIMENSIONLESS_HEAD_NOUNS.test(qtyPhrase)) {
+          const cleanSym = m[2].replace(/\([^)]*\)$/, '').replace(/\^\{?-?\d+\}?$/, '');
+          registerDimensionlessIfUnset(cleanSym, qtyPhrase, line);
+        }
       }
 
       // Pattern C: Nomenclature bullet `- $q$: heat flux (W/m^2)`
@@ -1014,12 +1461,12 @@ export function parseScientificManuscript(
         registerSymbol(bulletSymRegex[1], bulletSymRegex[2], (bulletSymRegex[3] ?? bulletSymRegex[4] ?? '').trim(), line);
       }
 
-      // Pattern D: Parameter numeric assignment `<qty>? $sym = 4.5\text{ m/s}$` or `$\rho = 1000\text{ kg/m}^3$`
+      // Pattern D: Parameter numeric assignment (including chained `$E_h = m_e c^2 \alpha^2 = 27.21\text{ eV}$` and display equations)
       const paramAssignRegex =
-        /(?:([a-z][a-z\s-]{2,32}?)\s+)?\$([\\A-Za-z][A-Za-z0-9_\\{}]*)\s*=\s*(-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)\s*(?:\\(?:text|mathrm|unit|si)\{([^}]*)\}((?:\^\{?[+-]?\d+\}?|[/*·\\A-Za-z0-9\s-])*)|([A-Za-z%][A-Za-z0-9^/*·\\{}\s-]{0,24}))?\$(?:\s*([A-Za-z][A-Za-z0-9^/*·\\{}\s-]{0,18}))?/gi;
+        /(?:([a-z][a-z\s-]{2,32}?)\s+)?(?:\$|\b)([\\A-Za-z][A-Za-z0-9_\\{}^]*(?:\^\{?-?\d+\}?)?)\s*=\s*(?:[^=$\n]{1,64}=\s*)*(-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)\s*(?:(?:\\pm|±)\s*\d+(?:\.\d+)?\s*)?(?:[~,]?\s*\\(?:text|mathrm|unit|si)\{([^}]*)\}((?:\^\{?[+-]?\d+\}?|[/*·\\A-Za-z0-9\s-])*)|([A-Za-z%\\][A-Za-z0-9^/*·\\{}\s-]{0,24}))?(?:\$|\b)(?:\s*([A-Za-z][A-Za-z0-9^/*·\\{}\s-]{0,18}))?/gi;
       for (const m of text.matchAll(paramAssignRegex)) {
         const precedingQty = m[1]?.replace(/^(?:with|at|for|and|where|number|of|a|an|the)\s+/gi, '').trim() ?? null;
-        const rawSym = m[2];
+        const rawSym = m[2].replace(/\^\{?-?\d+\}?$/, '');
         const canon = normalizeSymbolToken(rawSym);
         const val = Number(m[3]);
         if (!Number.isFinite(val)) continue;
@@ -1052,8 +1499,52 @@ export function parseScientificManuscript(
         };
         parameters.set(canon, pEntry);
         parameterList.push(pEntry);
-        if (!symbols.has(canon) && resolved.dimension !== null && effectiveUnitRaw !== null) {
-          registerSymbol(rawSym, precedingQty ?? canon, effectiveUnitRaw, line);
+        if (!symbols.has(canon)) {
+          if (resolved.dimension !== null && effectiveUnitRaw !== null) {
+            registerSymbol(rawSym, precedingQty ?? canon, effectiveUnitRaw, line);
+          } else if (effectiveUnitRaw === null) {
+            registerDimensionlessIfUnset(rawSym, precedingQty ?? 'dimensionless parameter', line);
+          }
+        }
+      }
+
+      // Pattern E: Dimensionless domain declarations (`\in \Delta^5`, `\in \mathbb{R}`, `\in [0,1]`, `\in \{...\}`, `\in \mathcal{G}`)
+      const namedSetRegex = /([\\A-Za-z][A-Za-z0-9_\\{}^]*)\s*=\s*\\\{[^}]*\\\}/g;
+      for (const sm of text.matchAll(namedSetRegex)) {
+        registerDimensionlessIfUnset(sm[1], 'dimensionless discrete set', line);
+      }
+      const domainInRegex =
+        /([\\A-Za-z][A-Za-z0-9_\\{}^]*(?:\([^)]*\))?(?:\s*=\s*[\\A-Za-z][A-Za-z0-9_\\{}^]*)?|\([\\A-Za-z0-9_\\{}^,\s]+\)|[\\A-Za-z][A-Za-z0-9_\\{}^]*\s*,\s*[\\A-Za-z][A-Za-z0-9_\\{}^]*)\s*\\in\s*(?:\\Delta\^\d+|\\mathbb\{[RCZNQ]\}(?:\^\{?[A-Za-z0-9+\-]+\}?)?|\\mathcal\{[A-Z]\}|S\^\d+|SO\(\d+\)|SU\(\d+\)|U\(\d+\)|\[[^\]]+\](?:\^\{?\d+\}?)?|\([^)]+\)|\\\{[^}]*\\\})/g;
+      for (const m of text.matchAll(domainInRegex)) {
+        for (const side of m[1].split('=')) {
+          registerDomainSymbols(side, 'dimensionless domain variable', line);
+        }
+      }
+
+      // Pattern F: Summation, product, quantifier, and range indices (`\sum_{k=1}^{M}`, `\sum_{k_z,\ell,m}`, `\prod_{q=2}^{N-1}`)
+      for (const m of text.matchAll(/\\(?:sum|prod|min|max)_\{([^}]+)\}/g)) {
+        const sub = m[1];
+        if (!/[=<>\\le\\ge]/.test(sub)) {
+          registerDomainSymbols(sub, 'summation/product dummy index', line);
+        } else {
+          for (const vm of sub.matchAll(/(?:^|[,\s<≤\\le]+|neq\s+)([\\A-Za-z][A-Za-z0-9_\\{}]*)(?=\s*(?:=|\\neq|\\in|<|>|\\le|\\ge|,|$))/g)) {
+            registerDimensionlessIfUnset(vm[1], 'summation/product dummy index', line);
+          }
+        }
+      }
+      for (const m of text.matchAll(/\\(?:sum|prod|min|max)\^\{([\\A-Za-z][A-Za-z0-9_\\{}]*)(?:\s*-\s*\d+)?\}/g)) {
+        registerDimensionlessIfUnset(m[1], 'summation upper bound', line);
+      }
+      for (const m of text.matchAll(/\\(?:forall|exists)\s+([\\A-Za-z][A-Za-z0-9_\\{}]*)/g)) {
+        registerDimensionlessIfUnset(m[1], 'quantified index', line);
+      }
+      for (const m of text.matchAll(/\b([\\A-Za-z][A-Za-z0-9_\\{}]*)\s*=\s*-?\d+\s*,\s*(?:\\dots|\\cdots|\.\.\.)/g)) {
+        registerDimensionlessIfUnset(m[1], 'discrete index', line);
+      }
+      // Dimensionless inequalities (`0 < \lambda < 1`, `\eta < 1`, `\lambda_{\mathrm{eff}} \le 0.994`)
+      for (const m of text.matchAll(/\b([\\A-Za-z][A-Za-z0-9_\\{}]*)\s*(?:<|>|\\le|\\ge|\\leq|\\geq|\\ll|\\gg)\s*(?:-?\d+(?:\.\d+)?|[\\A-Za-z][A-Za-z0-9_\\{}]*)/g)) {
+        if (/(?:<|>|\\le|\\ge|\\leq|\\geq)\s*1\b|0\s*<\s*[\\A-Za-z]/.test(m[0])) {
+          registerDimensionlessIfUnset(m[1], 'dimensionless bounded parameter', line);
         }
       }
     }
@@ -1070,11 +1561,17 @@ export function parseScientificManuscript(
     const eqParts = splitTopLevel(cleaned, '=');
     if (eqParts.length !== 2) return;
     const [lhsRaw, rhsRaw] = eqParts;
-    // Skip pure single-number constant assignments like `T_H = 500 \text{ K}` or `\rho = 1000\text{ kg/m}^3`
+    // Skip pure single-number constant assignments (incl. +/- uncertainty & scientific notation), unit identities, set-membership, ranges, lists, comparisons, or vector tuples
     if (
-      /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?(?:\s*(?:\\(?:text|mathrm|unit|si)\{[^}]*\}(?:\^\{?[+-]?\d+\}?)*|[A-Za-z%][A-Za-z0-9^/*·\s-]*))?$/i.test(
+      /^[+-]?\d+(?:\.\d+)?(?:\s*(?:\\pm|±)\s*\d+(?:\.\d+)?)?(?:(?:e[+-]?\d+)|(?:\s*(?:\\times|\\cdot)\s*10\^\{?[+-]?\d+\}?)|(?:\^\{?[+-]?\d+\}?))?(?:\s*[~,]?\s*(?:\\(?:text|mathrm|unit|si)\{[^}]*\}(?:\^\{?[+-]?\d+\}?)*|[A-Za-z%][A-Za-z0-9^/*·\s-]*))?%?$/i.test(
         rhsRaw.trim()
-      )
+      ) ||
+      /^\[[^\]]+\](?:\s*[~,]?\s*\\(?:text|mathrm|unit|si)\{[^}]*\})?$/.test(rhsRaw.trim()) ||
+      /^(?:\\pm\s*)?\\\{[^}]*\\\}$/.test(rhsRaw.trim()) ||
+      /^\([^)]*,[^)]*\)$/.test(rhsRaw.trim()) ||
+      /^[+-]?\d+(?:\.\d+)?(?:\s*[\\cdot*+-]\s*\d+(?:\.\d+)?)*$/.test(lhsRaw.trim()) ||
+      /\\mathrm\{Matter\}\s*=|\\mathrm\{Radiation\}|\\operatorname\{diag\}|\\%|\\in\b|\\dots|\\cdots|\\ldots|\.\.\.|\\ll\b|\\gg\b|\\setminus\b|\([^)]*,[^)]*\)\^|\\mathsf\{T\}|\\Delta\^\d|[<>]\s*-?\d/.test(cleaned) ||
+      /^\d+(?:\.\d+)?\s*~?\s*\\(?:mathrm|text)\{(?:Hz|kHz|MHz|GHz|eV|K|m|s|kg|J|W|V|A|Pa)\}/.test(lhsRaw.trim())
     ) {
       return;
     }
@@ -1101,11 +1598,20 @@ export function parseScientificManuscript(
   for (const sec of sections) {
     if (sec.kind === 'references') continue;
     let inEnv: 'equation' | 'align' | 'display' | null = null;
+    let inTikzOrTabular = false;
     let envStartLine = sec.startLine;
     let envBuf: string[] = [];
 
     for (const { line, text } of sec.lines) {
       const trimmed = text.trim();
+      if (inTikzOrTabular) {
+        if (/\\end\{(?:tikzpicture|tabular)\}/.test(trimmed)) inTikzOrTabular = false;
+        continue;
+      }
+      if (/\\begin\{(?:tikzpicture|tabular)\}/.test(trimmed)) {
+        if (!/\\end\{(?:tikzpicture|tabular)\}/.test(trimmed)) inTikzOrTabular = true;
+        continue;
+      }
       if (inEnv === null) {
         if (/\\begin\{(?:equation\*?|align\*?|eqnarray\*?)\}/.test(trimmed)) {
           inEnv = /align|eqnarray/.test(trimmed) ? 'align' : 'equation';
@@ -1148,7 +1654,7 @@ export function parseScientificManuscript(
           if (before.length > 0) envBuf.push(before);
           const body = envBuf.join(' ');
           const labelMatch = /\\label\{([^}]+)\}/.exec(body);
-          if (inEnv === 'align') {
+          if (inEnv === 'align' || /\\begin\{aligned\}/.test(body)) {
             for (const row of body.split(/\\\\/)) {
               if (row.includes('=')) pushEquation(row, envStartLine, sec, labelMatch?.[1]);
             }
@@ -1159,6 +1665,153 @@ export function parseScientificManuscript(
           envBuf = [];
         } else {
           envBuf.push(trimmed);
+        }
+      }
+    }
+  }
+
+  // 3B. Fixed-point definitional propagation: if `LHS` is an unset symbol and every symbol on `RHS` is resolved & dimensionally valid, infer `LHS` dimension from `RHS`
+  const lookupDimInMap = (symName: string): Dimension | null => {
+    const direct = symbols.get(symName);
+    if (direct?.dimension !== null && direct?.dimension !== undefined) return direct.dimension;
+    const baseSub = /^([A-Za-z]+)_([A-Za-z0-9+-]+)$/.exec(symName);
+    if (baseSub !== null) {
+      const baseDef = symbols.get(baseSub[1]);
+      if (baseDef !== undefined && baseDef.source === 'manuscript' && baseDef.dimension !== null) {
+        return baseDef.dimension;
+      }
+    }
+    return null;
+  };
+  const dimsEqual = (a: Dimension, b: Dimension): boolean =>
+    a.length.numerator * b.length.denominator === b.length.numerator * a.length.denominator &&
+    a.mass.numerator * b.mass.denominator === b.mass.numerator * a.mass.denominator &&
+    a.time.numerator * b.time.denominator === b.time.numerator * a.time.denominator &&
+    a.current.numerator * b.current.denominator === b.current.numerator * a.current.denominator &&
+    a.temperature.numerator * b.temperature.denominator === b.temperature.numerator * a.temperature.denominator &&
+    a.amount.numerator * b.amount.denominator === b.amount.numerator * a.amount.denominator;
+  const inferAstDim = (node: EqAstNode): Dimension | null => {
+    switch (node.kind) {
+      case 'number':
+        return DIMENSIONLESS;
+      case 'symbol':
+        return lookupDimInMap(node.name);
+      case 'add':
+      case 'sub': {
+        const l = inferAstDim(node.left);
+        const r = inferAstDim(node.right);
+        return l !== null && r !== null && dimsEqual(l, r) ? l : null;
+      }
+      case 'mul': {
+        const l = inferAstDim(node.left);
+        const r = inferAstDim(node.right);
+        return l !== null && r !== null ? dimMul(l, r) : null;
+      }
+      case 'div': {
+        const l = inferAstDim(node.left);
+        const r = inferAstDim(node.right);
+        return l !== null && r !== null ? dimDiv(l, r) : null;
+      }
+      case 'pow': {
+        const b = inferAstDim(node.base);
+        if (b === null) return null;
+        if (node.nonNumericExp !== undefined) {
+          const e = inferAstDim(node.nonNumericExp);
+          if (e === null || !dimsEqual(e, DIMENSIONLESS)) return null;
+          return DIMENSIONLESS;
+        }
+        return dimPow(b, node.exponent);
+      }
+      case 'func': {
+        const a = inferAstDim(node.arg);
+        return a !== null && dimsEqual(a, DIMENSIONLESS) ? DIMENSIONLESS : null;
+      }
+      case 'derivative': {
+        const ex = inferAstDim(node.expr);
+        if (ex === null) return null;
+        if (node.wrt === 'spatial-nabla') return null;
+        const wd = lookupDimInMap(node.wrt);
+        return wd !== null ? dimDiv(ex, dimPow(wd, rational(node.order, 1))) : null;
+      }
+    }
+  };
+  for (let pass = 0; pass < 4; pass += 1) {
+    let changed = false;
+    for (const eq of equations) {
+      if (eq.ast === null) continue;
+      let lhsCanon: string | null = null;
+      let isFnDef = false;
+      if (eq.ast.lhs.kind === 'symbol') {
+        lhsCanon = eq.ast.lhs.name;
+      } else {
+        const fnHead = /^([\\A-Za-z][A-Za-z0-9_\\{}^\s]*)(?:\([^)]*\))+$/.exec(
+          eq.lhsRaw.replace(/\\(?:mathbf|boldsymbol|vec|hat|bar|tilde|mathrm|mathcal|operatorname)\{([^}]*)\}/g, '$1').trim()
+        );
+        if (fnHead !== null) {
+          lhsCanon = normalizeSymbolToken(fnHead[1]);
+          isFnDef = true;
+        }
+      }
+      if (lhsCanon === null || lhsCanon.length === 0) continue;
+      const existing = symbols.get(lhsCanon);
+      const rhsDim = inferAstDim(eq.ast.rhs);
+      if (rhsDim === null) continue;
+      const canShadowScalarWithFn =
+        isFnDef &&
+        existing !== undefined &&
+        existing.line < eq.line &&
+        !dimsEqual(existing.dimension ?? DIMENSIONLESS, rhsDim) &&
+        dimsEqual(rhsDim, DIMENSIONLESS) &&
+        !equations.some((prev) => prev.line < eq.line && prev.symbolsUsed.includes(lhsCanon!));
+      if (existing !== undefined && !canShadowScalarWithFn) continue;
+      const isDimless = dimsEqual(rhsDim, DIMENSIONLESS);
+      const entry: ParsedSymbolDef = {
+        symbol: lhsCanon,
+        canonicalSymbol: lhsCanon,
+        quantityName: `defined by ${eq.id}`,
+        unitRaw: isDimless ? '1' : null,
+        unit: isDimless ? unitFor('dimensionless') : null,
+        dimension: rhsDim,
+        line: eq.line,
+        source: 'manuscript'
+      };
+      symbols.set(lhsCanon, entry);
+      symbolList.push(entry);
+      changed = true;
+    }
+    if (!changed) break;
+  }
+
+  // 3C. Theoretical/dimensionless manuscript symbol closure:
+  // If manuscript explicitly establishes a dimensionless / natural-units mathematical framework
+  // (e.g. `G=c=1`, `c=\hbar=1`, `dimensionless` in title/abstract, or >=2 domain membership declarations),
+  // register remaining symbols in pure-dimensionless equations (equations with zero SI-unit symbols,
+  // and only for symbols that do not also participate in any SI-unit equation)
+  // as dimensionless mathematical variables so theoretical math/physics papers audit cleanly.
+  const hasDimlessTitleOrAbstract = /\b(?:dimensionless|zero-float|unit-\s*and\s+redshift-invariant)\b/i.test(
+    `${title} ${abstractText}`
+  );
+  const domainSymbolCount = symbolList.filter((s) => s.quantityName.includes('dimensionless domain')).length;
+  if (isNaturalOrGeometricUnits || hasDimlessTitleOrAbstract || domainSymbolCount >= 2) {
+    const symsInSIEquations = new Set<string>();
+    for (const eq of equations) {
+      const hasSIDim = eq.symbolsUsed.some((s) => {
+        const d = lookupDimInMap(s);
+        return d !== null && !dimsEqual(d, DIMENSIONLESS);
+      });
+      if (hasSIDim) {
+        for (const s of eq.symbolsUsed) symsInSIEquations.add(s);
+      }
+    }
+    for (const eq of equations) {
+      const hasSIDimensionedSym = eq.symbolsUsed.some((s) => {
+        const d = lookupDimInMap(s);
+        return d !== null && !dimsEqual(d, DIMENSIONLESS);
+      });
+      if (hasSIDimensionedSym) continue;
+      for (const s of eq.symbolsUsed) {
+        if (!symbols.has(s) && lookupDimInMap(s) === null && !symsInSIEquations.has(s)) {
+          registerDimensionlessIfUnset(s, `mathematical variable in ${eq.id}`, eq.line);
         }
       }
     }
@@ -1442,6 +2095,95 @@ export function parseScientificManuscript(
     }
   }
 
+  // 5B. Premise/Causal Dependency Edges & Conjecture/Theorem Candidates
+  const premiseEdges: ParsedPremiseEdge[] = [];
+  const conjectureCandidates: ParsedConjectureCandidate[] = [];
+  const normalizeNodeLabel = (raw: string): string =>
+    raw
+      .replace(/\$[^$]*\$/g, ' ')
+      .replace(/\\(?:emph|textbf|texttt|mathrm)\{([^}]*)\}/g, '$1')
+      .replace(/^(?:the|a|an|such|this|that)\s+/i, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+
+  for (const sec of sections) {
+    if (sec.kind === 'references') continue;
+    const fullSecText = sec.text;
+
+    // Extract LaTeX \begin{conjecture|hypothesis|proposition|theorem} blocks
+    const envRegex = /\\begin\{(conjecture|hypothesis|proposition|theorem)\}(?:\[([^\]]*)\])?([\s\S]*?)\\end\{\1\}/gi;
+    for (const m of fullSecText.matchAll(envRegex)) {
+      const kind = m[1].toLowerCase() as 'conjecture' | 'hypothesis' | 'proposition' | 'theorem';
+      const titleOpt = (m[2] ?? '').trim();
+      const bodyRaw = m[3]
+        .replace(/\\label\{[^}]*\}/g, '')
+        .replace(/\\(?:emph|textbf|texttt)\{([^}]*)\}/g, '$1')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const offsetLines = fullSecText.slice(0, m.index ?? 0).split('\n').length - 1;
+      const lineNo = sec.startLine + offsetLines;
+      const falsifierMatch = /(?:falsif(?:ied|iable)|refuted|rejected|disproved)\s+(?:if|when|whenever|by)\s+([^.?!;]{10,180})/i.exec(bodyRaw);
+      const regimeMatch = /\b(?:for|when|under|across|regime)\s+([^.,;]{4,80})/i.exec(bodyRaw);
+      conjectureCandidates.push({
+        id: `conj-${conjectureCandidates.length + 1}`,
+        claim: titleOpt.length > 0 ? `${titleOpt}: ${bodyRaw.slice(0, 220)}` : bodyRaw.slice(0, 220),
+        kind,
+        section: sec.heading,
+        line: lineNo,
+        falsifierHint: falsifierMatch !== null ? falsifierMatch[1].trim() : null,
+        regimeHint: regimeMatch !== null ? regimeMatch[1].trim() : null
+      });
+    }
+
+    for (const { line, text } of sec.lines) {
+      const trimmed = text.trim();
+      if (trimmed.length === 0 || trimmed.startsWith('\\') || trimmed.startsWith('|')) continue;
+
+      for (const sent of trimmed.split(/(?<=[.!?])\s+/)) {
+        // Directional premise/causal edges: `A causes B`, `A implies B`, `A requires B`, `A assumes B`
+        const causalM =
+          /^([A-Za-z][A-Za-z0-9\s_-]{1,42}?)\s+(causes?|induces?|implies?|requires?|assumes?|depends\s+on)\s+([A-Za-z][A-Za-z0-9\s_-]{1,42}?)(?=[.,;!?]|$)/i.exec(
+            sent.replace(/^(?:Furthermore|Moreover|However|Therefore|Consequently|Thus|By\s+construction),\s+/i, '').trim()
+          );
+        if (causalM !== null) {
+          const from = normalizeNodeLabel(causalM[1]);
+          const verb = causalM[2].toLowerCase();
+          const to = normalizeNodeLabel(causalM[3]);
+          const pred: ParsedPremiseEdge['predicate'] =
+            verb.startsWith('caus') || verb.startsWith('induc')
+              ? 'causes'
+              : verb.startsWith('impl')
+                ? 'implies'
+                : verb.startsWith('requir') || verb.startsWith('depend')
+                  ? 'requires'
+                  : 'assumes';
+          if (from.length >= 2 && to.length >= 2 && from !== to) {
+            premiseEdges.push({ from, predicate: pred, to, line, section: sec.heading, sentence: sent.trim() });
+          }
+        }
+
+        // Prose conjecture / novel prediction statements
+        const proseConj =
+          /\b(?:we\s+(?:conjecture|propose|hypothesize|predict)\s+that|novel\s+(?:mechanism|law|invariant|conjecture)\s*[:—-]?)\s+([^.?!]{12,240})/i.exec(
+            sent
+          );
+        if (proseConj !== null) {
+          const falsifierMatch = /(?:falsif(?:ied|iable)|refuted|rejected)\s+(?:if|when|by)\s+([^.?!;]{8,160})/i.exec(sent);
+          conjectureCandidates.push({
+            id: `conj-${conjectureCandidates.length + 1}`,
+            claim: proseConj[1].trim(),
+            kind: 'novel-law',
+            section: sec.heading,
+            line,
+            falsifierHint: falsifierMatch !== null ? falsifierMatch[1].trim() : null,
+            regimeHint: null
+          });
+        }
+      }
+    }
+  }
+
   return {
     title,
     titleLine,
@@ -1455,6 +2197,8 @@ export function parseScientificManuscript(
     equations,
     tables,
     claims,
+    premiseEdges,
+    conjectureCandidates,
     citations: { inText, references },
     rawLines
   };

@@ -27,6 +27,53 @@ export const PAPER_REVIEW_LAYER_LABELS: Readonly<Record<PaperReviewLayer, string
   'citation-integrity': 'Layer 7 · Citation & Bibliography Integrity'
 };
 
+export interface KirchhoffBlamePath {
+  source: string;
+  target: string;
+  rEffBefore: number;
+  rEffAfter: number;
+  deltaREff: number;
+  bottleneckEdge: string;
+  blamePath: string[];
+}
+
+export interface PaperConjectureEntry {
+  id: string;
+  claim: string;
+  section: string;
+  line: number;
+  status: 'CONJECTURE';
+  noUnearnedNo: true;
+  falsifier: string;
+  regimeScope: string;
+  ruleIds: string[];
+  traceIds: string[];
+  kirchhoffBlame: KirchhoffBlamePath;
+}
+
+export interface PaperProofCertificate {
+  schemaVersion: 'tabula-paper-certificate.v1';
+  deterministic: true;
+  certificateSha256: string;
+  manuscriptSha256: string;
+  blindedManuscriptSha256: string;
+  overlaySnapshotSha256: string;
+  authorBlind: {
+    applied: boolean;
+    redactedLines: number;
+    strippedFields: string[];
+  };
+  soundnessAudit: {
+    kernel: 'S |- c (no_unearned_no + rat.dq + measured-in + Z2-holonomy + Kirchhoff-R_eff)';
+    totalVerdicts: number;
+    backedVerdicts: number;
+    unbackedCritiques: number;
+    conjectureCount: number;
+    noveltyFalseRejections: number;
+    zeroStoreMutations: boolean;
+  };
+}
+
 export interface PaperReviewFinding {
   id: string;
   layer: PaperReviewLayer;
@@ -42,6 +89,11 @@ export interface PaperReviewFinding {
   actual?: string;
   provenanceEdges?: Array<{ subject: string; predicate: string; object: string }>;
   provenanceTraceIds?: string[];
+  ruleIds?: string[];
+  traceIds?: string[];
+  kirchhoffBlame?: KirchhoffBlamePath;
+  rationalTrace?: string[];
+  entailmentKind?: 'REFUTED' | 'WARN_UNRESOLVED' | 'NOTE';
 }
 
 export interface PaperVerifiedCheck {
@@ -49,6 +101,9 @@ export interface PaperVerifiedCheck {
   target: string;
   line: number;
   detail: string;
+  ruleIds?: string[];
+  traceIds?: string[];
+  kirchhoffBlame?: KirchhoffBlamePath;
 }
 
 export interface PaperReviewOptions {
@@ -58,6 +113,8 @@ export interface PaperReviewOptions {
   verifyCitationsOnline?: boolean;
   /** Per-request timeout in ms when `verifyCitationsOnline` is enabled. */
   citationTimeoutMs?: number;
+  /** Strip author, affiliation, email, and acknowledgment metadata prior to auditing (default true). */
+  authorBlind?: boolean;
 }
 
 export interface PaperReviewSummary {
@@ -74,6 +131,8 @@ export interface PaperReviewSummary {
   warningCount: number;
   noteCount: number;
   verifiedCount: number;
+  conjectureCount?: number;
+  unbackedCritiques?: number;
   durationMs: number;
 }
 
@@ -81,6 +140,8 @@ export interface PaperReviewReport {
   summary: PaperReviewSummary;
   findings: PaperReviewFinding[];
   verified: PaperVerifiedCheck[];
+  conjectures?: PaperConjectureEntry[];
+  certificate?: PaperProofCertificate;
   markdown: string;
 }
 

@@ -75,6 +75,79 @@ export interface QuantitativeAuditOutput {
 
 const SPEED_OF_LIGHT_MS = 299_792_458;
 
+// ── Exact `rat.dq` Decimal-Rational Arithmetic Helpers ─────────────────────
+
+interface BigRat {
+  n: bigint;
+  d: bigint;
+}
+
+function bigAbs(a: bigint): bigint {
+  return a < 0n ? -a : a;
+}
+
+function bigGcd(a: bigint, b: bigint): bigint {
+  let x = bigAbs(a);
+  let y = bigAbs(b);
+  while (y !== 0n) {
+    const t = x % y;
+    x = y;
+    y = t;
+  }
+  return x === 0n ? 1n : x;
+}
+
+function makeBigRat(n: bigint, d: bigint): BigRat {
+  if (d === 0n) throw new Error('Division by zero in rat.dq');
+  if (n === 0n) return { n: 0n, d: 1n };
+  const sign = d < 0n ? -1n : 1n;
+  const g = bigGcd(n, d);
+  return { n: (sign * n) / g, d: bigAbs(d) / g };
+}
+
+function parseExactDecimalRat(numOrStr: number | string): BigRat | null {
+  const s = typeof numOrStr === 'number' ? String(numOrStr) : numOrStr.trim();
+  const m = /^([+-]?\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(s);
+  if (m === null) return null;
+  const intPart = m[1];
+  const fracPart = m[2] ?? '';
+  const expPart = m[3] !== undefined ? Number(m[3]) : 0;
+  if (!Number.isInteger(expPart) || Math.abs(expPart) > 30) return null;
+  const sign = intPart.startsWith('-') ? -1n : 1n;
+  const digits = BigInt(intPart.replace(/^[+-]/, '') + fracPart);
+  const netShift = expPart - fracPart.length;
+  if (netShift >= 0) {
+    return makeBigRat(sign * digits * 10n ** BigInt(netShift), 1n);
+  }
+  return makeBigRat(sign * digits, 10n ** BigInt(-netShift));
+}
+
+function bigRatAdd(a: BigRat, b: BigRat): BigRat {
+  return makeBigRat(a.n * b.d + b.n * a.d, a.d * b.d);
+}
+
+function bigRatSub(a: BigRat, b: BigRat): BigRat {
+  return makeBigRat(a.n * b.d - b.n * a.d, a.d * b.d);
+}
+
+function bigRatMul(a: BigRat, b: BigRat): BigRat {
+  return makeBigRat(a.n * b.n, a.d * b.d);
+}
+
+function bigRatDiv(a: BigRat, b: BigRat): BigRat | null {
+  if (b.n === 0n) return null;
+  return makeBigRat(a.n * b.d, a.d * b.n);
+}
+
+function bigRatToNumber(r: BigRat): number {
+  const scaled = (r.n * 1_000_000_000n) / r.d;
+  return Number(scaled) / 1_000_000_000;
+}
+
+function formatBigRat(r: BigRat): string {
+  return r.d === 1n ? `${r.n}` : `rat.dq(${r.n}, ${r.d})`;
+}
+
 // ── Layer 1: Equation Dimensional Homogeneity & Transcendental Arguments ───
 
 function resolveSymbolDimension(
@@ -160,7 +233,8 @@ function liftAstToDimExpr(
             suggestion: 'Ensure every additive term inside an exponent shares identical physical dimensions and reduces to a dimensionless ratio.',
             section: eq.section,
             line: eq.line,
-            snippet: eq.raw
+            snippet: eq.raw,
+            ruleIds: ['check.units.exponent_homogeneity', 'measured-in.si_base']
           });
         } else if (expDim.ok && !isDimensionless(expDim.dimension)) {
           findings.push({
@@ -175,7 +249,8 @@ function liftAstToDimExpr(
             line: eq.line,
             snippet: eq.raw,
             expected: '1 (dimensionless)',
-            actual: formatDimension(expDim.dimension)
+            actual: formatDimension(expDim.dimension),
+            ruleIds: ['check.units.dimensionless_exponent', 'measured-in.si_base']
           });
         }
         return num('1');
@@ -196,7 +271,8 @@ function liftAstToDimExpr(
           suggestion: `Make all additive terms inside \\${node.fn}(...) share the same dimension and normalize to a pure number.`,
           section: eq.section,
           line: eq.line,
-          snippet: eq.raw
+          snippet: eq.raw,
+          ruleIds: ['check.units.transcendental_inner_homogeneity', 'measured-in.si_base']
         });
       } else if (argDim.ok && !isDimensionless(argDim.dimension)) {
         findings.push({
@@ -211,7 +287,8 @@ function liftAstToDimExpr(
           line: eq.line,
           snippet: eq.raw,
           expected: '1 (dimensionless)',
-          actual: formatDimension(argDim.dimension)
+          actual: formatDimension(argDim.dimension),
+          ruleIds: ['check.units.transcendental_dimensionless', 'measured-in.si_base']
         });
       }
       return num(`\\${node.fn}(...)`);
@@ -274,7 +351,8 @@ function auditEquationsLayer1(
         suggestion: 'Verify missing prefactors, derivatives, or unit exponents so LHS and RHS carry identical SI base dimensions.',
         section: eq.section,
         line: eq.line,
-        snippet: eq.raw
+        snippet: eq.raw,
+        ruleIds: ['check.units.homogeneity', 'measured-in.si_base']
       });
     } else if (verdict.verdict === 'sound' && findings.length === beforeCount) {
       equationsVerified += 1;
@@ -282,7 +360,8 @@ function auditEquationsLayer1(
         layer: 'equation-dimensions',
         target: `${eq.id}: ${eq.raw}`,
         line: eq.line,
-        detail: verdict.note
+        detail: verdict.note,
+        ruleIds: ['check.units.homogeneity', 'measured-in.si_base']
       });
     }
   }
@@ -684,7 +763,7 @@ function auditTableAndProseArithmeticLayer3(
       const row = table.rows[r];
       const labelNorm = row.label.trim().toLowerCase();
 
-      // Check summary Mean / Average row against preceding rows
+      // Check summary Mean / Average row against preceding rows using exact `rat.dq` rational arithmetic
       if (/^(?:mean|average)\b/.test(labelNorm) && dataRowIndices.length >= 2) {
         for (let c = 1; c < table.headers.length && c < row.cells.length; c += 1) {
           const reportedMean = row.cells[c].value;
@@ -693,8 +772,24 @@ function auditTableAndProseArithmeticLayer3(
             .map((ri) => table.rows[ri].cells[c]?.value ?? null)
             .filter((v): v is number => v !== null);
           if (vals.length >= 2) {
-            const trueMean = vals.reduce((a, b) => a + b, 0) / vals.length;
-            const relErr = Math.abs(reportedMean - trueMean) / Math.max(1e-12, Math.abs(trueMean));
+            const ratVals = vals.map((v) => parseExactDecimalRat(v)).filter((x): x is BigRat => x !== null);
+            const reportedRat = parseExactDecimalRat(reportedMean);
+            let trueMean = vals.reduce((a, b) => a + b, 0) / vals.length;
+            let rationalTrace: string[] | undefined;
+            let relErr = Math.abs(reportedMean - trueMean) / Math.max(1e-12, Math.abs(trueMean));
+            if (ratVals.length === vals.length && reportedRat !== null) {
+              const sumRat = ratVals.reduce((acc, x) => bigRatAdd(acc, x), makeBigRat(0n, 1n));
+              const meanRat = bigRatDiv(sumRat, makeBigRat(BigInt(ratVals.length), 1n))!;
+              trueMean = bigRatToNumber(meanRat);
+              const diffRat = bigRatSub(reportedRat, meanRat);
+              const relRat = meanRat.n !== 0n ? bigRatDiv(makeBigRat(bigAbs(diffRat.n), diffRat.d), makeBigRat(bigAbs(meanRat.n), meanRat.d)) : null;
+              relErr = relRat !== null ? bigRatToNumber(relRat) : relErr;
+              rationalTrace = [
+                `sum = ${ratVals.map(formatBigRat).join(' + ')} = ${formatBigRat(sumRat)}`,
+                `mean = ${formatBigRat(sumRat)} / ${ratVals.length} = ${formatBigRat(meanRat)} (~${trueMean.toFixed(4)})`,
+                `reported = ${formatBigRat(reportedRat)}, rel_err = ${(relErr * 100).toFixed(2)}%`
+              ];
+            }
             if (relErr > 0.02) {
               findings.push({
                 id: `L3-mean-${table.id}-c${c}`,
@@ -702,12 +797,22 @@ function auditTableAndProseArithmeticLayer3(
                 severity: 'critical',
                 code: 'TABLE_MEAN_MISMATCH',
                 title: `Summary mean mismatch in ${table.id} column "${table.headers[c].name}"`,
-                detail: `Row "${row.label}" reports ${reportedMean}, whereas the arithmetic mean of the ${vals.length} data rows is ${trueMean.toFixed(3)} (${(relErr * 100).toFixed(1)}% discrepancy).`,
+                detail: `Row "${row.label}" reports ${reportedMean}, whereas the exact rat.dq arithmetic mean of the ${vals.length} data rows is ${trueMean.toFixed(3)} (${(relErr * 100).toFixed(1)}% discrepancy).`,
                 suggestion: `Update the summary cell to ${trueMean.toFixed(2)}.`,
                 section: table.section,
                 line: row.line,
                 expected: trueMean.toFixed(3),
-                actual: String(reportedMean)
+                actual: String(reportedMean),
+                ruleIds: ['rat.dq.exact_arithmetic', 'table.summary_mean'],
+                rationalTrace
+              });
+            } else {
+              verified.push({
+                layer: 'table-prose-arithmetic',
+                target: `${table.id} summary "${row.label}" (${table.headers[c].name})`,
+                line: row.line,
+                detail: `Exact rat.dq mean verified (${reportedMean} vs ${trueMean.toFixed(3)})`,
+                ruleIds: ['rat.dq.exact_arithmetic', 'table.summary_mean']
               });
             }
           }
@@ -720,7 +825,8 @@ function auditTableAndProseArithmeticLayer3(
       const checkDerived = (
         derivedCol: number,
         expectedSI: number | null,
-        formulaText: string
+        formulaText: string,
+        exactExpectedRat: BigRat | null = null
       ): number | null => {
         if (derivedCol === -1 || expectedSI === null) return null;
         const reportedRaw = row.cells[derivedCol]?.value ?? null;
@@ -729,7 +835,20 @@ function auditTableAndProseArithmeticLayer3(
         const hdr = table.headers[derivedCol];
         const scale = reportedRaw !== 0 ? reportedSI / reportedRaw : 1;
         const expectedInColUnit = scale !== 0 ? expectedSI / scale : expectedSI;
-        const relErr = Math.abs(reportedSI - expectedSI) / Math.max(1e-15, Math.abs(expectedSI));
+        let relErr = Math.abs(reportedSI - expectedSI) / Math.max(1e-15, Math.abs(expectedSI));
+        let rationalTrace: string[] | undefined;
+        if (exactExpectedRat !== null) {
+          const repRat = parseExactDecimalRat(reportedSI);
+          if (repRat !== null && exactExpectedRat.n !== 0n) {
+            const diffRat = bigRatSub(repRat, exactExpectedRat);
+            const relRat = bigRatDiv(makeBigRat(bigAbs(diffRat.n), diffRat.d), makeBigRat(bigAbs(exactExpectedRat.n), exactExpectedRat.d));
+            if (relRat !== null) relErr = bigRatToNumber(relRat);
+            rationalTrace = [
+              `${formulaText} (SI) = ${formatBigRat(exactExpectedRat)}`,
+              `reported (SI) = ${formatBigRat(repRat)}, rel_err = ${(relErr * 100).toFixed(2)}%`
+            ];
+          }
+        }
         if (relErr > 0.025) {
           findings.push({
             id: `L3-derived-${table.id}-r${r}-c${derivedCol}`,
@@ -737,13 +856,15 @@ function auditTableAndProseArithmeticLayer3(
             severity: 'critical',
             code: 'TABLE_DERIVED_ARITHMETIC_ERROR',
             title: `Derived column arithmetic error in ${table.id} ("${row.label}")`,
-            detail: `Column "${hdr.raw}" reports ${reportedRaw}, but ${formulaText} from the row's primary columns equals ${expectedInColUnit.toFixed(2)} ${hdr.unitRaw ?? ''} (${(relErr * 100).toFixed(1)}% error).`,
+            detail: `Column "${hdr.raw}" reports ${reportedRaw}, but exact rat.dq ${formulaText} from the row's primary columns equals ${expectedInColUnit.toFixed(2)} ${hdr.unitRaw ?? ''} (${(relErr * 100).toFixed(1)}% error).`,
             suggestion: `Recompute ${hdr.name} = ${formulaText} in consistent SI units (${expectedInColUnit.toFixed(2)} ${hdr.unitRaw ?? ''}).`,
             section: table.section,
             line: row.line,
             snippet: `${row.label}: ${hdr.raw} = ${reportedRaw}`,
             expected: `${expectedInColUnit.toFixed(2)}${hdr.unitRaw ? ` ${hdr.unitRaw}` : ''}`,
-            actual: `${reportedRaw}${hdr.unitRaw ? ` ${hdr.unitRaw}` : ''}`
+            actual: `${reportedRaw}${hdr.unitRaw ? ` ${hdr.unitRaw}` : ''}`,
+            ruleIds: ['rat.dq.exact_arithmetic', 'table.derived_column'],
+            rationalTrace
           });
           return expectedSI;
         }
@@ -751,7 +872,8 @@ function auditTableAndProseArithmeticLayer3(
           layer: 'table-prose-arithmetic',
           target: `${table.id} "${row.label}" ${hdr.name}`,
           line: row.line,
-          detail: `Verified ${formulaText} = ${reportedRaw} ${hdr.unitRaw ?? ''}`
+          detail: `Verified exact rat.dq ${formulaText} = ${reportedRaw} ${hdr.unitRaw ?? ''}`,
+          ruleIds: ['rat.dq.exact_arithmetic', 'table.derived_column']
         });
         return expectedSI;
       };
@@ -762,7 +884,10 @@ function auditTableAndProseArithmeticLayer3(
         const rhoSI = cellValueSI(table, r, rhoCol, context.scales);
         const eSI = cellValueSI(table, r, eCol, context.scales);
         if (rhoSI !== null && eSI !== null && rhoSI > 0) {
-          correctedSpecStiffSI = checkDerived(specStiffCol, eSI / rhoSI, 'E / rho');
+          const eRat = parseExactDecimalRat(eSI);
+          const rhoRat = parseExactDecimalRat(rhoSI);
+          const expRat = eRat !== null && rhoRat !== null ? bigRatDiv(eRat, rhoRat) : null;
+          correctedSpecStiffSI = checkDerived(specStiffCol, eSI / rhoSI, 'E / rho', expRat);
         }
       }
 
@@ -772,7 +897,10 @@ function auditTableAndProseArithmeticLayer3(
         const rhoSI = cellValueSI(table, r, rhoCol, context.scales);
         const sySI = cellValueSI(table, r, syCol, context.scales);
         if (rhoSI !== null && sySI !== null && rhoSI > 0) {
-          correctedSpecStrSI = checkDerived(specStrCol, sySI / rhoSI, 'sigma_y / rho');
+          const syRat = parseExactDecimalRat(sySI);
+          const rhoRat = parseExactDecimalRat(rhoSI);
+          const expRat = syRat !== null && rhoRat !== null ? bigRatDiv(syRat, rhoRat) : null;
+          correctedSpecStrSI = checkDerived(specStrCol, sySI / rhoSI, 'sigma_y / rho', expRat);
         }
       }
 
@@ -780,14 +908,24 @@ function auditTableAndProseArithmeticLayer3(
       if (voltCol !== -1 && currCol !== -1 && powCol !== -1) {
         const vSI = cellValueSI(table, r, voltCol, context.scales);
         const iSI = cellValueSI(table, r, currCol, context.scales);
-        if (vSI !== null && iSI !== null) checkDerived(powCol, vSI * iSI, 'V * I');
+        if (vSI !== null && iSI !== null) {
+          const vRat = parseExactDecimalRat(vSI);
+          const iRat = parseExactDecimalRat(iSI);
+          const expRat = vRat !== null && iRat !== null ? bigRatMul(vRat, iRat) : null;
+          checkDerived(powCol, vSI * iSI, 'V * I', expRat);
+        }
       }
 
       // Derived 4: Uniaxial Stress sigma = F / A
       if (forceCol !== -1 && areaCol !== -1 && stressCol !== -1) {
         const fSI = cellValueSI(table, r, forceCol, context.scales);
         const aSI = cellValueSI(table, r, areaCol, context.scales);
-        if (fSI !== null && aSI !== null && aSI > 0) checkDerived(stressCol, fSI / aSI, 'F / A');
+        if (fSI !== null && aSI !== null && aSI > 0) {
+          const fRat = parseExactDecimalRat(fSI);
+          const aRat = parseExactDecimalRat(aSI);
+          const expRat = fRat !== null && aRat !== null ? bigRatDiv(fRat, aRat) : null;
+          checkDerived(stressCol, fSI / aSI, 'F / A', expRat);
+        }
       }
 
       // Index row metrics for Abstract / Prose / Conclusion cross-checks
@@ -828,10 +966,23 @@ function auditTableAndProseArithmeticLayer3(
         const tVal = targetRow.valSI ?? targetRow.rawVal;
         const bVal = baseRow.valSI ?? baseRow.rawVal;
         if (bVal !== 0) {
-          const truePct =
+          let truePct =
             claim.comparisonKind === 'reduction'
               ? ((bVal - tVal) / Math.abs(bVal)) * 100
               : ((tVal - bVal) / Math.abs(bVal)) * 100;
+          let rationalTrace: string[] | undefined;
+          const tRat = parseExactDecimalRat(tVal);
+          const bRat = parseExactDecimalRat(bVal);
+          if (tRat !== null && bRat !== null && bRat.n !== 0n) {
+            const numRat = claim.comparisonKind === 'reduction' ? bigRatSub(bRat, tRat) : bigRatSub(tRat, bRat);
+            const absBase = makeBigRat(bigAbs(bRat.n), bRat.d);
+            const pctRat = bigRatMul(bigRatDiv(numRat, absBase)!, makeBigRat(100n, 1n));
+            truePct = bigRatToNumber(pctRat);
+            rationalTrace = [
+              `target = ${formatBigRat(tRat)}, baseline = ${formatBigRat(bRat)}`,
+              `exact_pct = ${formatBigRat(pctRat)} (~${truePct.toFixed(2)}%), claimed = ${claim.value}%`
+            ];
+          }
           const diff = Math.abs(claim.value - truePct);
           if (diff > Math.max(1.5, 0.03 * Math.abs(truePct))) {
             const alertKey = `${claim.line}|${claim.metric}|${claim.value}`;
@@ -843,13 +994,15 @@ function auditTableAndProseArithmeticLayer3(
                 severity: 'critical',
                 code: 'PROSE_TABLE_PCT_MISMATCH',
                 title: `${claim.section} percentage claim (${claim.value}%) contradicts ${targetRow.tableId} (${truePct.toFixed(1)}%)`,
-                detail: `${claim.section} claims a ${claim.value}% ${claim.comparisonKind ?? 'change'} in ${claim.metric} for "${claim.entity}" over "${claim.baselineEntity}", whereas ${targetRow.tableId} gives ${truePct.toFixed(1)}%.`,
+                detail: `${claim.section} claims a ${claim.value}% ${claim.comparisonKind ?? 'change'} in ${claim.metric} for "${claim.entity}" over "${claim.baselineEntity}", whereas exact rat.dq calculation from ${targetRow.tableId} gives ${truePct.toFixed(1)}%.`,
                 suggestion: `Reconcile the headline percentage in ${claim.section} with ${targetRow.tableId} (${truePct.toFixed(1)}%).`,
                 section: claim.section,
                 line: claim.line,
                 snippet: claim.sentence,
                 expected: `${truePct.toFixed(1)}%`,
-                actual: `${claim.value}%`
+                actual: `${claim.value}%`,
+                ruleIds: ['rat.dq.exact_arithmetic', 'prose.table_pct_cross_check'],
+                rationalTrace
               });
             }
           } else {
@@ -857,7 +1010,8 @@ function auditTableAndProseArithmeticLayer3(
               layer: 'table-prose-arithmetic',
               target: `${claim.section} <-> ${targetRow.tableId} (${claim.metric} %)`,
               line: claim.line,
-              detail: `Claimed ${claim.value}% matches table-derived ${truePct.toFixed(1)}%`
+              detail: `Claimed ${claim.value}% matches exact rat.dq table-derived ${truePct.toFixed(1)}%`,
+              ruleIds: ['rat.dq.exact_arithmetic', 'prose.table_pct_cross_check']
             });
           }
         }

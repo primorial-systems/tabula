@@ -23,6 +23,7 @@ async function main(): Promise<void> {
   const positional = process.argv.slice(2).filter((a) => !a.startsWith('-'));
   const useDemo = process.argv.includes('--demo') || positional.length === 0;
   const onlineCitations = process.argv.includes('--online-citations');
+  const authorBlind = !process.argv.includes('--no-blind');
   const mdOut = arg('--md', '');
   const jsonOut = arg('--json', '');
 
@@ -86,7 +87,8 @@ async function main(): Promise<void> {
   });
 
   const report = await reviewPaperWithTeacher(teacher, manuscriptText, {
-    verifyCitationsOnline: onlineCitations
+    verifyCitationsOnline: onlineCitations,
+    authorBlind
   });
 
   // eslint-disable-next-line no-console

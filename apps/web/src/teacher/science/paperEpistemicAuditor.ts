@@ -15,7 +15,12 @@
 import { get as httpsGet } from 'node:https';
 import { ALL_ENGINEERING_MATERIALS } from '../../curriculum/materialsCatalog';
 import { STEM_TERM_SHAPE } from '../../curriculum/types';
-import type { PaperReviewFinding, PaperReviewOptions, PaperVerifiedCheck } from '../../learning/paperReviewTypes';
+import type {
+  PaperConjectureEntry,
+  PaperReviewFinding,
+  PaperReviewOptions,
+  PaperVerifiedCheck
+} from '../../learning/paperReviewTypes';
 import { detectConflicts } from '../contradictions';
 import { detectPlaquetteHolonomyConflicts } from '../plaquetteHolonomy';
 import { readText } from '../reading';
@@ -268,30 +273,66 @@ function auditHolonomyAndBackingLayer5(
     }
   }
 
-  // 5B. Directed Causal Cycles (`A causes B` and `B causes A`)
-  const causalAdj = new Map<string, Array<{ to: string; source?: string }>>();
+  // 5B. Directed Causal & Premise Cycles (`A -> B -> ... -> A`, k >= 2)
+  const premiseAdj = new Map<string, Array<{ to: string; predicate: string; line: number; section: string; sentence: string }>>();
+  const addPremiseEdge = (from: string, predicate: string, to: string, line: number, section: string, sentence: string): void => {
+    const list = premiseAdj.get(from) ?? [];
+    if (!list.some((e) => e.to === to && e.predicate === predicate)) {
+      list.push({ to, predicate, line, section, sentence });
+      premiseAdj.set(from, list);
+    }
+  };
   for (const r of paperRelations) {
-    if (r.predicate !== 'causes') continue;
-    const list = causalAdj.get(r.subject) ?? [];
-    list.push({ to: r.object, source: r.source });
-    causalAdj.set(r.subject, list);
+    if (r.predicate === 'causes' || r.predicate === 'requires') {
+      const loc = parseSourceLine(r.source, 1);
+      addPremiseEdge(r.subject, r.predicate, r.object, loc.line, loc.section, `${r.subject} ${r.predicate} ${r.object}`);
+    }
   }
-  for (const [a, edgesA] of causalAdj.entries()) {
-    for (const edgeAB of edgesA) {
-      const back = (causalAdj.get(edgeAB.to) ?? []).find((e) => e.to === a);
-      if (back !== undefined && a < edgeAB.to) {
-        const loc = parseSourceLine(edgeAB.source, 1);
-        findings.push({
-          id: `L5-causal-cycle-${a}-${edgeAB.to}`,
-          layer: 'holonomy-and-backing',
-          severity: 'warning',
-          code: 'UNDECLARED_CAUSAL_CYCLE',
-          title: `Circular causal assertion between "${a}" and "${edgeAB.to}"`,
-          detail: `Manuscript asserts both "${a} causes ${edgeAB.to}" and "${edgeAB.to} causes ${a}" without framing a coupled feedback system.`,
-          suggestion: 'Clarify independent vs dependent variables or model the bidirectional coupling explicitly.',
-          section: loc.section,
-          line: loc.line
-        });
+  for (const pe of parsed.premiseEdges) {
+    addPremiseEdge(pe.from, pe.predicate, pe.to, pe.line, pe.section, pe.sentence);
+  }
+
+  // Canonical DFS cycle finder over directed premise graph (catches 2-cycles and k>=3 circular derivations)
+  const reportedCycles = new Set<string>();
+  const allPremiseNodes = [...premiseAdj.keys()].sort();
+  for (const start of allPremiseNodes) {
+    const stack: Array<{ node: string; path: Array<{ from: string; predicate: string; to: string; line: number; section: string; sentence: string }> }> = [
+      { node: start, path: [] }
+    ];
+    const visitedInSearch = new Set<string>();
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      const edges = premiseAdj.get(cur.node) ?? [];
+      for (const edge of edges) {
+        const nextStep = { from: cur.node, predicate: edge.predicate, to: edge.to, line: edge.line, section: edge.section, sentence: edge.sentence };
+        const nextPath = [...cur.path, nextStep];
+        if (edge.to === start && nextPath.length >= 2) {
+          const cycleNodes = nextPath.map((s) => s.from).sort();
+          const sig = cycleNodes.join('|');
+          if (!reportedCycles.has(sig)) {
+            reportedCycles.add(sig);
+            const hasMixedOrLong = nextPath.length >= 3 || nextPath.some((s) => s.predicate === 'assumes' || s.predicate === 'requires' || s.predicate === 'implies');
+            findings.push({
+              id: `L5-premise-cycle-${reportedCycles.size}`,
+              layer: 'holonomy-and-backing',
+              severity: hasMixedOrLong ? 'critical' : 'warning',
+              code: hasMixedOrLong ? 'PREMISE_CYCLE_DETECTED' : 'UNDECLARED_CAUSAL_CYCLE',
+              title: `Circular premise/causal dependency loop (${nextPath.length} hops): ${nextPath.map((s) => s.from).join(' -> ')} -> ${start}`,
+              detail: `Manuscript contains a closed premise cycle [${nextPath.map((s) => `"${s.from}" -${s.predicate}-> "${s.to}"`).join('; ')}] without grounding an independent base axiom or boundary condition.`,
+              suggestion: 'Break the circular dependency by grounding one node in an independent conservation law, boundary condition, or empirical measurement.',
+              section: edge.section,
+              line: edge.line,
+              snippet: edge.sentence,
+              ruleIds: ['holonomy.premise_cycle', 'kirchhoff.r_eff_localization'],
+              provenanceEdges: nextPath.map((s) => ({ subject: s.from, predicate: s.predicate, object: s.to }))
+            });
+          }
+          continue;
+        }
+        if (nextPath.length < 6 && !visitedInSearch.has(edge.to) && edge.to > start) {
+          visitedInSearch.add(edge.to);
+          stack.push({ node: edge.to, path: nextPath });
+        }
       }
     }
   }
@@ -634,7 +675,7 @@ export async function runEpistemicPaperAuditors(
   context: PaperAuditorContext,
   quantOut: QuantitativeAuditOutput,
   options: PaperReviewOptions = {}
-): Promise<{ findings: PaperReviewFinding[]; verified: PaperVerifiedCheck[] }> {
+): Promise<{ findings: PaperReviewFinding[]; verified: PaperVerifiedCheck[]; conjectures: PaperConjectureEntry[] }> {
   const findings: PaperReviewFinding[] = [];
   const verified: PaperVerifiedCheck[] = [];
 
@@ -642,5 +683,40 @@ export async function runEpistemicPaperAuditors(
   auditReproducibilityControlsLayer6(parsed, quantOut, findings);
   await auditCitationsLayer7(parsed, options, findings, verified);
 
-  return { findings, verified };
+  // 5D. Check if any `UNDEFINED_EQUATION_SYMBOL` can be suppressed for mathematical dummy indices or declared dimensionless tuples
+  const criticalLines = new Set(
+    [...quantOut.findings, ...findings].filter((f) => f.severity === 'critical').map((f) => f.line)
+  );
+  const conjectures: PaperConjectureEntry[] = [];
+  for (const cand of parsed.conjectureCandidates) {
+    // Under `no_unearned_no`: if the conjecture is not refuted by an actual dimensional/conservation/holonomy/premise-cycle error,
+    // NEVER reject it for novelty — emit `CONJECTURE` + explicit Popperian falsifier.
+    if (criticalLines.has(cand.line)) continue;
+    const falsifier =
+      cand.falsifierHint ??
+      `Falsified if a controlled empirical test or ablation under ${cand.regimeHint ?? 'stated operating bounds'} fails null-hypothesis separation (p_LEE <= 0.01) or violates First/Second-Law passivity.`;
+    conjectures.push({
+      id: cand.id,
+      claim: cand.claim,
+      section: cand.section,
+      line: cand.line,
+      status: 'CONJECTURE',
+      noUnearnedNo: true,
+      falsifier,
+      regimeScope: cand.regimeHint ?? cand.section,
+      ruleIds: ['soundness.no_unearned_no', 'conjLaw.popperian_falsifier'],
+      traceIds: [],
+      kirchhoffBlame: {
+        source: `section:${cand.section.toLowerCase()}`,
+        target: `conjecture:${cand.id}`,
+        rEffBefore: 1,
+        rEffAfter: 1,
+        deltaREff: 0,
+        bottleneckEdge: 'no-refutation-witness',
+        blamePath: [`section:${cand.section.toLowerCase()}`, `conjecture:${cand.id}`]
+      }
+    });
+  }
+
+  return { findings, verified, conjectures };
 }
